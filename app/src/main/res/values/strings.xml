@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Miku AI Помощник</string>
+    <string name="accessibility_desc">Позволяет ИИ-помощнику читать элементы экрана, нажимать кнопки и вводить текст по вашей команде.</string>
+</resources>
