@@ -1,91 +1,245 @@
 package com.miku.assistant
 
-import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
+    private fun neonBox(fill: Int, stroke: Int, radius: Float = 28f): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fill)
+            setStroke(3, stroke)
+            cornerRadius = radius
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val pm = PrefsManager(this)
 
-        val prefs = getSharedPreferences("miku_prefs", Context.MODE_PRIVATE)
-        val layout = LinearLayout(this).apply {
+        val bgDark = Color.parseColor("#071318")
+        val cardFill = Color.parseColor("#CC0D2229")
+        val teal = Color.parseColor("#00E5CC")
+        val pink = Color.parseColor("#FF4D8D")
+
+        val scroll = ScrollView(this).apply { setBackgroundColor(bgDark) }
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
+            setPadding(40, 48, 40, 64)
+        }
+
+        fun header(txt: String): TextView = TextView(this).apply {
+            text = txt
+            setTextColor(teal)
+            textSize = 15f
+            setPadding(0, 24, 0, 8)
+        }
+
+        fun styledInput(hintText: String, value: String): EditText = EditText(this).apply {
+            hint = hintText
+            setText(value)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#80CBD5E1"))
+            background = neonBox(cardFill, Color.parseColor("#4400E5CC"), 20f)
+            setPadding(24, 20, 24, 20)
+        }
+
+        fun neonBtn(txt: String, borderColor: Int, onClick: (Button) -> Unit): Button {
+            return Button(this).apply {
+                text = txt
+                setTextColor(Color.WHITE)
+                background = neonBox(cardFill, borderColor, 22f)
+                setPadding(24, 20, 24, 20)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 10, 0, 0) }
+                layoutParams = lp
+                setOnClickListener { onClick(this) }
+            }
         }
 
         val title = TextView(this).apply {
-            text = "Miku AI Помощник"
+            text = "Miku Assistant 2.0"
+            setTextColor(Color.WHITE)
             textSize = 24f
-            setPadding(0, 0, 0, 24)
         }
-
-        val apiInput = EditText(this).apply {
-            hint = "Gemini API ключ (AIza...)"
-            setText(prefs.getString("api_key", ""))
+        val subtitle = TextView(this).apply {
+            text = "Бирюзово-розовый ИИ-компаньон и агент"
+            setTextColor(pink)
+            textSize = 13f
+            setPadding(0, 4, 0, 16)
         }
+        root.addView(title)
+        root.addView(subtitle)
 
-        val saveKeyBtn = Button(this).apply {
-            text = "Сохранить API-ключ"
-            setOnClickListener {
-                prefs.edit().putString("api_key", apiInput.text.toString().trim()).apply()
-                Toast.makeText(this@MainActivity, "Ключ сохранён", Toast.LENGTH_SHORT).show()
-            }
+        // 1. API & Providers
+        root.addView(header("1. Нейросеть и API"))
+        val providers = listOf("gemini" to "Gemini", "openrouter" to "OpenRouter", "openai" to "OpenAI-compatible")
+        var pIdx = providers.indexOfFirst { it.first == pm.provider }.coerceAtLeast(0)
+
+        val urlInput = styledInput("URL (для OpenAI-compatible)", pm.customUrl)
+        val modelInput = styledInput("Модель (напр. gemini-2.5-flash)", pm.modelName)
+        val keyInput = styledInput("API-ключ", pm.apiKey)
+
+        root.addView(neonBtn("Провайдер: ${providers[pIdx].second}", teal) { btn ->
+            pIdx = (pIdx + 1) % providers.size
+            pm.provider = providers[pIdx].first
+            btn.text = "Провайдер: ${providers[pIdx].second}"
+        })
+        root.addView(urlInput)
+        root.addView(modelInput)
+        root.addView(keyInput)
+        root.addView(neonBtn("💾 Сохранить API-настройки", pink) {
+            pm.customUrl = urlInput.text.toString().trim()
+            pm.modelName = modelInput.text.toString().trim()
+            pm.apiKey = keyInput.text.toString().trim()
+            Toast.makeText(this, "API сохранён", Toast.LENGTH_SHORT).show()
+        })
+
+        // 2. Personality & Memory
+        root.addView(header("2. Характер и память"))
+        val persInput = styledInput("Характер Мику", pm.personality)
+        val notesInput = styledInput("Ваши предпочтения / заметки", pm.userNotes)
+        root.addView(persInput)
+        root.addView(notesInput)
+        root.addView(neonBtn("💾 Сохранить характер и память", teal) {
+            pm.personality = persInput.text.toString().trim()
+            pm.userNotes = notesInput.text.toString().trim()
+            Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+        })
+        root.addView(neonBtn("🗑 Очистить историю диалога", pink) {
+            pm.clearHistory()
+            Toast.makeText(this, "История очищена", Toast.LENGTH_SHORT).show()
+        })
+
+        // 3. Modes & Audio
+        root.addView(header("3. Режимы, звук и печать"))
+        val wModes = listOf("companion" to "Компаньон (только анимации)", "assistant" to "Ассистент (общение + экран)", "agent" to "Агент (полное управление)")
+        var wIdx = wModes.indexOfFirst { it.first == pm.workMode }.coerceAtLeast(0)
+        root.addView(neonBtn("Режим: ${wModes[wIdx].second}", teal) { btn ->
+            wIdx = (wIdx + 1) % wModes.size
+            pm.workMode = wModes[wIdx].first
+            btn.text = "Режим: ${wModes[wIdx].second}"
+        })
+
+        val pModes = listOf("eco" to "Экономный", "balanced" to "Сбалансированный", "live" to "Живой")
+        var pwIdx = pModes.indexOfFirst { it.first == pm.powerMode }.coerceAtLeast(0)
+        root.addView(neonBtn("Энергосбережение: ${pModes[pwIdx].second}", teal) { btn ->
+            pwIdx = (pwIdx + 1) % pModes.size
+            pm.powerMode = pModes[pwIdx].first
+            btn.text = "Энергосбережение: ${pModes[pwIdx].second}"
+        })
+
+        val safeCheck = CheckBox(this).apply {
+            text = "Безопасный режим (подтверждать важные действия)"
+            setTextColor(Color.WHITE)
+            isChecked = pm.safeMode
+            setOnCheckedChangeListener { _, v -> pm.safeMode = v }
         }
+        val beepCheck = CheckBox(this).apply {
+            text = "Писк текста в стиле Undertale"
+            setTextColor(Color.WHITE)
+            isChecked = pm.beepEnabled
+            setOnCheckedChangeListener { _, v -> pm.beepEnabled = v }
+        }
+        val ttsCheck = CheckBox(this).apply {
+            text = "Озвучивать ответы голосом (TTS)"
+            setTextColor(Color.WHITE)
+            isChecked = pm.ttsEnabled
+            setOnCheckedChangeListener { _, v -> pm.ttsEnabled = v }
+        }
+        root.addView(safeCheck)
+        root.addView(beepCheck)
+        root.addView(ttsCheck)
 
-        val overlayBtn = Button(this).apply {
-            text = "1. Разрешить окно поверх приложений"
-            setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                } else {
-                    Toast.makeText(this@MainActivity, "Разрешение уже выдано", Toast.LENGTH_SHORT).show()
+        val volLabel = TextView(this).apply {
+            text = "Громкость писка: ${pm.beepVolume}%"
+            setTextColor(Color.LTGRAY)
+        }
+        val volBar = SeekBar(this).apply {
+            max = 100
+            progress = pm.beepVolume
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {
+                    pm.beepVolume = p
+                    volLabel.text = "Громкость писка: $p%"
                 }
-            }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
         }
-
-        val accBtn = Button(this).apply {
-            text = "2. Включить управление экраном (Спец. возможности)"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+        val spdLabel = TextView(this).apply {
+            text = "Задержка печати: ${pm.typeSpeedMs} мс/буква"
+            setTextColor(Color.LTGRAY)
         }
-
-        val summonBtn = Button(this).apply {
-            text = "3. Вызвать маскота (Мику)"
-            setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Сначала выдайте разрешение поверх окон", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+        val spdBar = SeekBar(this).apply {
+            max = 80
+            progress = pm.typeSpeedMs
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {
+                    val v = p.coerceAtLeast(8)
+                    pm.typeSpeedMs = v
+                    spdLabel.text = "Задержка печати: $v мс/буква"
                 }
-                startForegroundService(Intent(this@MainActivity, FloatingMascotService::class.java))
-                finish()
-            }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
         }
+        root.addView(volLabel)
+        root.addView(volBar)
+        root.addView(spdLabel)
+        root.addView(spdBar)
 
-        val hideBtn = Button(this).apply {
-            text = "Скрыть маскота (выключить)"
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, FloatingMascotService::class.java))
+        // 4. Permissions & Launch
+        root.addView(header("4. Разрешения и запуск"))
+        root.addView(neonBtn("1. Разрешить поверх других окон", teal) {
+            if (!Settings.canDrawOverlays(this)) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } else {
+                Toast.makeText(this, "Уже разрешено", Toast.LENGTH_SHORT).show()
             }
-        }
+        })
+        root.addView(neonBtn("2. Специальные возможности (управление экраном)", teal) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        root.addView(neonBtn("3. Разрешить микрофон (для голосового режима)", teal) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+            } else {
+                Toast.makeText(this, "Микрофон уже разрешён", Toast.LENGTH_SHORT).show()
+            }
+        })
+        root.addView(neonBtn("✨ ВЫЗВАТЬ МИКУ НА ЭКРАН", pink) {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Сначала выдайте разрешение поверх окон", Toast.LENGTH_SHORT).show()
+                return@neonBtn
+            }
+            startForegroundService(Intent(this, FloatingMascotService::class.java))
+            finish()
+        })
+        root.addView(neonBtn("🌙 Убрать Мику (остановить сервис)", Color.GRAY) {
+            stopService(Intent(this, FloatingMascotService::class.java))
+        })
 
-        layout.addView(title)
-        layout.addView(apiInput)
-        layout.addView(saveKeyBtn)
-        layout.addView(overlayBtn)
-        layout.addView(accBtn)
-        layout.addView(summonBtn)
-        layout.addView(hideBtn)
-        setContentView(layout)
+        scroll.addView(root)
+        setContentView(scroll)
     }
 }

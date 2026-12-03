@@ -1,0 +1,87 @@
+package com.miku.assistant
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class PrefsManager(context: Context) {
+    private val prefs = context.getSharedPreferences("miku_prefs", Context.MODE_PRIVATE)
+
+    var provider: String
+        get() = prefs.getString("provider", "gemini") ?: "gemini"
+        set(v) = prefs.edit().putString("provider", v).apply()
+
+    var apiKey: String
+        get() = prefs.getString("api_key", "") ?: ""
+        set(v) = prefs.edit().putString("api_key", v).apply()
+
+    var customUrl: String
+        get() = prefs.getString("custom_url", "https://openrouter.ai/api/v1/chat/completions") ?: ""
+        set(v) = prefs.edit().putString("custom_url", v).apply()
+
+    var modelName: String
+        get() = prefs.getString("model_name", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        set(v) = prefs.edit().putString("model_name", v).apply()
+
+    var personality: String
+        get() = prefs.getString("personality", "Ты — дружелюбная, живая и остроумная пиксельная Хацунэ Мику, помощник на Android.") ?: ""
+        set(v) = prefs.edit().putString("personality", v).apply()
+
+    var userNotes: String
+        get() = prefs.getString("user_notes", "") ?: ""
+        set(v) = prefs.edit().putString("user_notes", v).apply()
+
+    var workMode: String
+        get() = prefs.getString("work_mode", "agent") ?: "agent" // companion, assistant, agent
+        set(v) = prefs.edit().putString("work_mode", v).apply()
+
+    var powerMode: String
+        get() = prefs.getString("power_mode", "balanced") ?: "balanced" // eco, balanced, live
+        set(v) = prefs.edit().putString("power_mode", v).apply()
+
+    var safeMode: Boolean
+        get() = prefs.getBoolean("safe_mode", true)
+        set(v) = prefs.edit().putBoolean("safe_mode", v).apply()
+
+    var beepEnabled: Boolean
+        get() = prefs.getBoolean("beep_enabled", true)
+        set(v) = prefs.edit().putBoolean("beep_enabled", v).apply()
+
+    var beepVolume: Int
+        get() = prefs.getInt("beep_volume", 60)
+        set(v) = prefs.edit().putInt("beep_volume", v).apply()
+
+    var typeSpeedMs: Int
+        get() = prefs.getInt("type_speed_ms", 28)
+        set(v) = prefs.edit().putInt("type_speed_ms", v).apply()
+
+    var ttsEnabled: Boolean
+        get() = prefs.getBoolean("tts_enabled", false)
+        set(v) = prefs.edit().putBoolean("tts_enabled", v).apply()
+
+    fun getHistory(): List<Pair<String, String>> {
+        val raw = prefs.getString("chat_history", "[]") ?: "[]"
+        val arr = JSONArray(raw)
+        val list = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(o.optString("role") to o.optString("text"))
+        }
+        return list
+    }
+
+    fun appendHistory(role: String, text: String) {
+        val list = getHistory().toMutableList()
+        list.add(role to text)
+        val trimmed = list.takeLast(16)
+        val arr = JSONArray()
+        for ((r, t) in trimmed) {
+            arr.put(JSONObject().put("role", r).put("text", t))
+        }
+        prefs.edit().putString("chat_history", arr.toString()).apply()
+    }
+
+    fun clearHistory() {
+        prefs.edit().putString("chat_history", "[]").apply()
+    }
+}

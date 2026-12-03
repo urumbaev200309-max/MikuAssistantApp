@@ -10,25 +10,77 @@ data class AgentStep(
     val action: String,
     val target: String = "",
     val text: String = "",
-    val reply: String = ""
+    val reply: String = "",
+    val requiresConfirm: Boolean = false
 )
 
 object AgentBrain {
 
-    fun decideNextStep(apiKey: String, userGoal: String, screenJson: String): AgentStep {
-        if (apiKey.isBlank()) {
-            return AgentStep("done", reply = "Укажите Gemini API-ключ в приложении.")
+    fun decideNextStep(
+        prefs: PrefsManager,
+        userGoal: String,
+        screenJson: String,
+        stepHistory: List<String>,
+        clipboardSnippet: String
+    ): AgentStep {
+        val key = prefs.apiKey.trim()
+        if (key.isBlank()) {
+            return AgentStep("done", reply = "Укажите API-ключ в настройках приложения!")
         }
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-        val prompt = """
-            Ты — ИИ-агент управления Android-телефоном.
-            Цель пользователя: "$userGoal"
-            Элементы текущего экрана (JSON): $screenJson
 
-            Верни ТОЛЬКО один JSON-объект без markdown-блоков:
-            {"action": "click"|"type"|"back"|"home"|"done", "target": "текст элемента", "text": "текст для ввода", "reply": "короткий статус"}
+        val historyText = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
+        val modeNote = when (prefs.workMode) {
+            "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не выполняй клики без явной просьбы (используй action=\"done\" и напиши ответ в reply)."
+            "companion" -> "Режим КОМПАНЬОН: общайся кратко и мило в reply, action=\"done\"."
+            else -> "Режим АГЕНТ: можешь управлять телефоном пошагово."
+        }
+
+        val systemPrompt = """
+            ${prefs.personality}
+            $modeNote
+            Предпочтения пользователя: "${prefs.userNotes}"
+            Недавний диалог:
+            $historyText
+            Текущий запрос: "$userGoal"
+            Уже сделанные шаги: $stepHistory
+            Буфер обмена: "${clipboardSnippet.take(180)}"
+            Экран (JSON): $screenJson
+
+            Правила:
+            1. Проверяй прошлые шаги: если действие не сработало, попробуй scroll_down, back или open_app.
+            2. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
+            3. Ответь ТОЛЬКО одним JSON-объектом без markdown:
+            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "text": "текст ввода", "reply": "ответ пользователю", "requires_confirm": false}
         """.trimIndent()
 
+        val rawText = when (prefs.provider) {
+            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-2.5-flash" }, systemPrompt)
+            "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, systemPrompt)
+            else -> callGemini(key, prefs.modelName.ifBlank { "gemini-2.5-flash" }, systemPrompt)
+        }
+
+        val clean = rawText.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+
+        return try {
+            val cmd = JSONObject(clean)
+            AgentStep(
+                action = cmd.optString("action", "done"),
+                target = cmd.optString("target", ""),
+                text = cmd.optString("text", ""),
+                reply = cmd.optString("reply", "Готово!"),
+                requiresConfirm = cmd.optBoolean("requires_confirm", false)
+            )
+        } catch (_: Exception) {
+            AgentStep("done", reply = clean.take(220))
+        }
+    }
+
+    private fun callGemini(apiKey: String, model: String, prompt: String): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val body = JSONObject().apply {
             put("contents", JSONArray().put(
                 JSONObject().put("parts", JSONArray().put(
@@ -36,36 +88,46 @@ object AgentBrain {
                 ))
             ))
         }
-
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json")
-            doOutput = true
-            connectTimeout = 12000
-            readTimeout = 15000
-        }
-
-        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-        val responseText = conn.inputStream.bufferedReader().readText()
-        val root = JSONObject(responseText)
-        val rawText = root.getJSONArray("candidates")
+        val res = postJson(url, body.toString(), emptyMap())
+        val root = JSONObject(res)
+        return root.getJSONArray("candidates")
             .getJSONObject(0)
             .getJSONObject("content")
             .getJSONArray("parts")
             .getJSONObject(0)
             .getString("text")
-            .trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
+    }
 
-        val cmd = JSONObject(rawText)
-        return AgentStep(
-            action = cmd.optString("action", "done"),
-            target = cmd.optString("target", ""),
-            text = cmd.optString("text", ""),
-            reply = cmd.optString("reply", "Готово")
-        )
+    private fun callOpenAiCompatible(url: String, apiKey: String, model: String, prompt: String): String {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().put(
+                JSONObject().put("role", "user").put("content", prompt)
+            ))
+        }
+        val res = postJson(url, body.toString(), mapOf("Authorization" to "Bearer $apiKey"))
+        val root = JSONObject(res)
+        return root.getJSONArray("choices")
+            .getJSONObject(0)
+            .getJSONObject("message")
+            .getString("content")
+    }
+
+    private fun postJson(urlStr: String, jsonBody: String, headers: Map<String, String>): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            doOutput = true
+            connectTimeout = 12000
+            readTimeout = 18000
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val text = stream.bufferedReader().readText()
+        if (conn.responseCode !in 200..299) {
+            throw RuntimeException("HTTP ${conn.responseCode}: ${text.take(120)}")
+        }
+        return text
     }
 }

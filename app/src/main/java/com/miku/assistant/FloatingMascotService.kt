@@ -5,22 +5,33 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.BatteryManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -29,42 +40,118 @@ class FloatingMascotService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var mascotView: ImageView
     private lateinit var mascotParams: WindowManager.LayoutParams
+    private lateinit var prefs: PrefsManager
+    private lateinit var speaker: UndertaleSpeaker
+
     private var panelView: LinearLayout? = null
-    private var panelParams: WindowManager.LayoutParams? = null
+    private var speechBubble: LinearLayout? = null
+    private var speechTextView: TextView? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var walkStep = 0
     private var dirX = 4
+    private var tickCount = 0
     private var isThinking = false
     private var isDragging = false
+    private var isSleeping = false
+    private var isMini = false
+    private var isCharging = false
+    private var lowBattery = false
+    private var lastInteractTime = System.currentTimeMillis()
+    private var lastTapTime = 0L
+
+    private val cancelFlag = AtomicBoolean(false)
+    private val stopTypingFlag = AtomicBoolean(false)
+    private var speechRecognizer: SpeechRecognizer? = null
+
+    private val teal = Color.parseColor("#00E5CC")
+    private val pink = Color.parseColor("#FF4D8D")
+    private val panelBg = Color.parseColor("#E60B1D24")
+
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isSleeping = true
+                    mascotView.setImageResource(R.drawable.miku_sleep)
+                }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                    lowBattery = level <= 20 && !isCharging
+                }
+            }
+        }
+    }
+
+    private fun neonBg(strokeColor: Int = teal, radius: Float = 28f): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(panelBg)
+            setStroke(3, strokeColor)
+            cornerRadius = radius
+        }
+    }
 
     private val walkRunnable = object : Runnable {
         override fun run() {
-            if (!isDragging && !isThinking && panelView == null) {
-                val screenW = resources.displayMetrics.widthPixels
-                mascotParams.x += dirX
-                if (mascotParams.x > screenW - 140) {
-                    dirX = -4
-                    mascotView.scaleX = -1f
-                } else if (mascotParams.x < 16) {
-                    dirX = 4
-                    mascotView.scaleX = 1f
-                }
-                walkStep = (walkStep + 1) % 2
-                mascotView.setImageResource(if (walkStep == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
-                windowManager.updateViewLayout(mascotView, mascotParams)
+            val now = System.currentTimeMillis()
+            val pMode = prefs.powerMode
+            val delay = when {
+                isSleeping -> 900L
+                lowBattery || pMode == "eco" -> 420L
+                isCharging || pMode == "live" -> 140L
+                else -> 210L
             }
-            handler.postDelayed(this, 180)
+
+            if (!isDragging && !isThinking && panelView == null) {
+                if (!isSleeping && now - lastInteractTime > 25000L) {
+                    isSleeping = true
+                    mascotView.setImageResource(R.drawable.miku_sleep)
+                }
+                if (!isSleeping) {
+                    tickCount += 1
+                    val shouldWalk = pMode != "eco" && !lowBattery
+                    if (shouldWalk && tickCount % 16 != 0) {
+                        val screenW = resources.displayMetrics.widthPixels
+                        val size = if (isMini) 88 else 140
+                        mascotParams.x += dirX
+                        if (mascotParams.x > screenW - size) {
+                            dirX = -4
+                            mascotView.scaleX = -1f
+                        } else if (mascotParams.x < 16) {
+                            dirX = 4
+                            mascotView.scaleX = 1f
+                        }
+                        walkStep = (walkStep + 1) % 2
+                        mascotView.setImageResource(if (walkStep == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
+                        windowManager.updateViewLayout(mascotView, mascotParams)
+                    } else {
+                        // Occasional blink in idle
+                        val blink = tickCount % 16 == 0
+                        mascotView.setImageResource(if (blink) R.drawable.miku_blink else R.drawable.miku_idle)
+                    }
+                }
+            }
+            handler.postDelayed(this, delay)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        prefs = PrefsManager(this)
+        speaker = UndertaleSpeaker(this)
         startAsForeground()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        registerReceiver(systemReceiver, filter)
+
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         mascotView = ImageView(this).apply {
-            setImageResource(R.drawable.miku_idle)
+            setImageResource(R.drawable.miku_happy)
         }
 
         mascotParams = WindowManager.LayoutParams(
@@ -76,7 +163,7 @@ class FloatingMascotService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 80
-            y = 400
+            y = 420
         }
 
         var startX = 0
@@ -85,6 +172,11 @@ class FloatingMascotService : Service() {
         var touchY = 0f
 
         mascotView.setOnTouchListener { _, event ->
+            lastInteractTime = System.currentTimeMillis()
+            if (isSleeping) {
+                isSleeping = false
+                mascotView.setImageResource(R.drawable.miku_happy)
+            }
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     isDragging = true
@@ -95,15 +187,30 @@ class FloatingMascotService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    mascotParams.x = startX + (event.rawX - touchX).toInt()
-                    mascotParams.y = startY + (event.rawY - touchY).toInt()
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > 45 || abs(dy) > 45) {
+                        mascotView.setImageResource(R.drawable.miku_surprised)
+                    }
+                    mascotParams.x = startX + dx.toInt()
+                    mascotParams.y = startY + dy.toInt()
                     windowManager.updateViewLayout(mascotView, mascotParams)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     isDragging = false
-                    if (abs(event.rawX - touchX) < 12 && abs(event.rawY - touchY) < 12) {
-                        toggleConsolePanel()
+                    if (abs(event.rawX - touchX) < 14 && abs(event.rawY - touchY) < 14) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapTime < 280L) {
+                            toggleMiniMode()
+                        } else {
+                            handler.postDelayed({
+                                if (System.currentTimeMillis() - lastTapTime >= 270L) {
+                                    toggleConsolePanel()
+                                }
+                            }, 280L)
+                        }
+                        lastTapTime = now
                     }
                     true
                 }
@@ -112,7 +219,141 @@ class FloatingMascotService : Service() {
         }
 
         windowManager.addView(mascotView, mascotParams)
+        handler.postDelayed({
+            if (!isThinking && !isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+        }, 1200)
         handler.post(walkRunnable)
+    }
+
+    private fun toggleMiniMode() {
+        isMini = !isMini
+        val sz = if (isMini) 88 else 140
+        mascotParams.width = sz
+        mascotParams.height = sz
+        windowManager.updateViewLayout(mascotView, mascotParams)
+    }
+
+    private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null) {
+        stopTypingFlag.set(false)
+        handler.post {
+            if (speechBubble == null) {
+                val tv = TextView(this).apply {
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                }
+                val stopBtn = Button(this).apply {
+                    text = "⏹ Стоп текст"
+                    setTextColor(pink)
+                    setBackgroundColor(Color.TRANSPARENT)
+                    textSize = 11f
+                    setOnClickListener {
+                        stopTypingFlag.set(true)
+                        speaker.stopSpeaking()
+                        tv.text = fullText
+                    }
+                }
+                val closeBubble = Button(this).apply {
+                    text = "✕ Закрыть"
+                    setTextColor(teal)
+                    setBackgroundColor(Color.TRANSPARENT)
+                    textSize = 11f
+                    setOnClickListener { hideSpeechBubble() }
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(stopBtn)
+                    addView(closeBubble)
+                }
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = neonBg(teal, 26f)
+                    setPadding(28, 22, 28, 16)
+                    addView(tv)
+                    addView(row)
+                }
+                val lp = WindowManager.LayoutParams(
+                    (resources.displayMetrics.widthPixels * 0.88).toInt(),
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = 85
+                }
+                speechBubble = box
+                speechTextView = tv
+                windowManager.addView(box, lp)
+            }
+            speechTextView?.text = ""
+            if (prefs.ttsEnabled) speaker.speak(fullText)
+
+            thread {
+                val sb = StringBuilder()
+                val speed = prefs.typeSpeedMs.toLong().coerceAtLeast(8L)
+                for (ch in fullText) {
+                    if (stopTypingFlag.get()) break
+                    sb.append(ch)
+                    val snap = sb.toString()
+                    handler.post { speechTextView?.text = snap }
+                    if (!ch.isWhitespace() && prefs.beepEnabled) {
+                        speaker.playBlip(prefs.beepVolume)
+                    }
+                    Thread.sleep(speed)
+                }
+                onComplete?.let { handler.post(it) }
+            }
+        }
+    }
+
+    private fun hideSpeechBubble() {
+        stopTypingFlag.set(true)
+        speaker.stopSpeaking()
+        handler.post {
+            speechBubble?.let {
+                windowManager.removeView(it)
+                speechBubble = null
+                speechTextView = null
+            }
+        }
+    }
+
+    private fun startVoiceInput(onResult: (String) -> Unit) {
+        handler.post {
+            speaker.stopSpeaking()
+            stopTypingFlag.set(true)
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                showUndertaleSpeech("Голосовой ввод недоступен на этом устройстве.")
+                return@post
+            }
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        showUndertaleSpeech("🎤 Слушаю вас...")
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        showUndertaleSpeech("Не расслышала (код $error). Попробуйте ещё раз.")
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val spoken = list?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) onResult(spoken)
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            }
+            speechRecognizer?.startListening(intent)
+        }
     }
 
     private fun toggleConsolePanel() {
@@ -124,91 +365,189 @@ class FloatingMascotService : Service() {
         }
 
         val statusText = TextView(this).apply {
-            text = "Miku Console — введите команду:"
-            setTextColor(Color.WHITE)
-            textSize = 13f
+            text = "Miku 2.0 [${prefs.workMode.uppercase()}]"
+            setTextColor(teal)
+            textSize = 14f
         }
 
         val input = EditText(this).apply {
-            hint = "Напр.: Нажми Настройки"
+            hint = "Напиши команду или вопрос..."
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
+            setHintTextColor(Color.LTGRAY)
         }
 
-        val runBtn = Button(this).apply {
-            text = "Выполнить"
-            setOnClickListener {
-                val cmd = input.text.toString().trim()
-                if (cmd.isNotEmpty()) executeGoal(cmd, statusText)
+        fun makeBtn(label: String, border: Int, action: () -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                background = neonBg(border, 18f)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 8, 0, 0) }
+                layoutParams = lp
+                setOnClickListener { action() }
             }
-        }
-
-        val closeBtn = Button(this).apply {
-            text = "Убрать Мику (выкл)"
-            setOnClickListener { stopSelf() }
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#E60F172A"))
+            background = neonBg(pink, 28f)
             setPadding(28, 24, 28, 24)
             addView(statusText)
             addView(input)
-            addView(runBtn)
-            addView(closeBtn)
+            addView(makeBtn("▶ Выполнить", teal) {
+                val cmd = input.text.toString().trim()
+                if (cmd.isNotEmpty()) {
+                    cancelFlag.set(false)
+                    windowManager.removeView(panelView)
+                    panelView = null
+                    executeGoal(cmd)
+                }
+            })
+            addView(makeBtn("🎤 Голос (нажмите и говорите)", pink) {
+                windowManager.removeView(panelView)
+                panelView = null
+                startVoiceInput { spoken -> executeGoal(spoken) }
+            })
+            addView(makeBtn("📋 Буфер обмена", teal) {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                if (clip.isNotEmpty()) input.setText("Помоги с текстом: $clip")
+                else statusText.text = "Буфер пуст"
+            })
+            addView(makeBtn("📜 История диалога", teal) {
+                val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
+                showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist)
+            })
+            addView(makeBtn("⏹ Стоп / Отмена задачи", pink) {
+                cancelFlag.set(true)
+                speaker.stopSpeaking()
+                stopTypingFlag.set(true)
+                showUndertaleSpeech("Остановлено!")
+            })
+            addView(makeBtn("✖ Убрать Мику", Color.GRAY) { stopSelf() })
         }
 
         val pParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.85).toInt(),
+            (resources.displayMetrics.widthPixels * 0.88).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
+        ).apply { gravity = Gravity.CENTER }
 
         panelView = container
-        panelParams = pParams
-        mascotView.setImageResource(R.drawable.miku_idle)
         windowManager.addView(container, pParams)
     }
 
-    private fun executeGoal(goal: String, statusText: TextView) {
-        val acc = AssistantAccessibilityService.instance
-        if (acc == null) {
-            statusText.text = "Включите Спец. возможности в настройках!"
-            return
+    private fun askUserConfirm(actionDesc: String): Boolean {
+        val approved = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        handler.post {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = neonBg(pink, 26f)
+                setPadding(28, 24, 28, 24)
+            }
+            val tv = TextView(this).apply {
+                text = "Безопасный режим. Подтвердить?\n$actionDesc"
+                setTextColor(Color.WHITE)
+            }
+            val yes = Button(this).apply {
+                text = "✅ Да"
+                setOnClickListener {
+                    approved.set(true)
+                    windowManager.removeView(box)
+                    latch.countDown()
+                }
+            }
+            val no = Button(this).apply {
+                text = "❌ Отмена"
+                setOnClickListener {
+                    approved.set(false)
+                    cancelFlag.set(true)
+                    windowManager.removeView(box)
+                    latch.countDown()
+                }
+            }
+            box.addView(tv)
+            box.addView(yes)
+            box.addView(no)
+            val lp = WindowManager.LayoutParams(
+                (resources.displayMetrics.widthPixels * 0.82).toInt(),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.CENTER }
+            windowManager.addView(box, lp)
         }
+        latch.await()
+        return approved.get()
+    }
 
+    private fun executeGoal(goal: String) {
+        prefs.appendHistory("Вы", goal)
         isThinking = true
         mascotView.setImageResource(R.drawable.miku_think)
-        statusText.text = "Думаю..."
+        showUndertaleSpeech("Думаю...")
 
-        val apiKey = getSharedPreferences("miku_prefs", Context.MODE_PRIVATE).getString("api_key", "").orEmpty()
         thread {
+            val stepHistory = mutableListOf<String>()
             try {
-                for (stepNum in 1..6) {
-                    val screen = acc.dumpScreenElements()
-                    val step = AgentBrain.decideNextStep(apiKey, goal, screen)
-                    handler.post { statusText.text = step.reply.ifEmpty { step.action } }
+                val acc = AssistantAccessibilityService.instance
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                val maxSteps = if (prefs.workMode == "agent") 8 else 1
 
-                    when (step.action) {
+                for (stepNum in 1..maxSteps) {
+                    if (cancelFlag.get()) break
+                    val screen = acc?.dumpScreenElements() ?: "[]"
+                    val step = AgentBrain.decideNextStep(prefs, goal, screen, stepHistory, clip)
+
+                    if (step.reply.isNotBlank()) {
+                        showUndertaleSpeech(step.reply)
+                        prefs.appendHistory("Мику", step.reply)
+                    }
+
+                    if (prefs.workMode != "agent" || step.action == "done") {
+                        handler.post { mascotView.setImageResource(R.drawable.miku_happy) }
+                        break
+                    }
+
+                    if (acc == null) {
+                        showUndertaleSpeech("Для нажатий включите Спец. возможности!")
+                        break
+                    }
+
+                    if (prefs.safeMode && step.requiresConfirm) {
+                        if (!askUserConfirm("${step.action}: ${step.target} ${step.text}")) {
+                            showUndertaleSpeech("Отменено!")
+                            break
+                        }
+                    }
+
+                    val ok = when (step.action) {
+                        "open_app" -> acc.openAppByName(step.target)
                         "click" -> acc.clickByText(step.target)
                         "type" -> acc.typeIntoField(step.target, step.text)
+                        "scroll_down" -> acc.scrollScreen(true)
+                        "scroll_up" -> acc.scrollScreen(false)
                         "back" -> acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         "home" -> acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                        "done" -> break
+                        else -> false
                     }
-                    Thread.sleep(900)
+                    stepHistory.add("${step.action}(${step.target}) -> $ok")
+                    Thread.sleep(950)
                 }
             } catch (e: Exception) {
-                handler.post { statusText.text = "Ошибка: ${e.message}" }
+                showUndertaleSpeech("Ошибка: ${e.message}")
             } finally {
-                handler.post {
+                handler.postDelayed({
                     isThinking = false
-                    mascotView.setImageResource(R.drawable.miku_idle)
-                }
+                    if (!isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+                }, 1400)
             }
         }
     }
@@ -218,17 +557,21 @@ class FloatingMascotService : Service() {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(NotificationChannel(chId, "Miku Маскот", NotificationManager.IMPORTANCE_LOW))
         val notif = Notification.Builder(this, chId)
-            .setContentTitle("Мику активна")
-            .setContentText("Нажмите на маскота для команды")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("Мику 2.0 активна")
+            .setContentText("Тап по Мику — панель, 2× тап — мини-режим")
+            .setSmallIcon(R.mipmap.ic_launcher)
             .build()
         startForeground(101, notif)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        unregisterReceiver(systemReceiver)
         handler.removeCallbacks(walkRunnable)
+        speaker.shutdown()
+        speechRecognizer?.destroy()
         panelView?.let { windowManager.removeView(it) }
+        speechBubble?.let { windowManager.removeView(it) }
         if (::mascotView.isInitialized) windowManager.removeView(mascotView)
     }
 

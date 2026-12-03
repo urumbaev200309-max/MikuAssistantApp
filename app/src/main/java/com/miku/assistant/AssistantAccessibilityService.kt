@@ -1,6 +1,9 @@
 package com.miku.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -35,7 +38,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     private fun collectNodes(node: AccessibilityNodeInfo?, arr: JSONArray, depth: Int) {
-        if (node == null || depth > 14 || arr.length() >= 80) return
+        if (node == null || depth > 14 || arr.length() >= 85) return
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         if ((text.isNotEmpty() || desc.isNotEmpty() || node.isEditable) && (node.isClickable || node.isEditable || text.isNotEmpty())) {
@@ -74,6 +77,40 @@ class AssistantAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToType)
         }
         return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun scrollScreen(down: Boolean): Boolean {
+        val w = resources.displayMetrics.widthPixels.toFloat()
+        val h = resources.displayMetrics.heightPixels.toFloat()
+        val path = Path().apply {
+            if (down) {
+                moveTo(w / 2f, h * 0.72f)
+                lineTo(w / 2f, h * 0.28f)
+            } else {
+                moveTo(w / 2f, h * 0.28f)
+                lineTo(w / 2f, h * 0.72f)
+            }
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun openAppByName(appName: String): Boolean {
+        val q = appName.lowercase().trim()
+        if (q.isEmpty()) return false
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val apps = pm.queryIntentActivities(intent, 0)
+        val match = apps.firstOrNull {
+            it.loadLabel(pm).toString().lowercase().contains(q)
+        } ?: return false
+
+        val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launch)
+        return true
     }
 
     private fun findNodeByText(node: AccessibilityNodeInfo?, q: String): AccessibilityNodeInfo? {
