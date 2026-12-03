@@ -3,8 +3,11 @@ package com.miku.assistant
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 
 data class AgentStep(
     val action: String,
@@ -13,72 +16,156 @@ data class AgentStep(
     val reply: String = "",
     val x: Int = -1,
     val y: Int = -1,
+    val x2: Int = -1,
+    val y2: Int = -1,
+    val points: List<Pair<Int, Int>> = emptyList(),
     val requiresConfirm: Boolean = false
 )
 
 object AgentBrain {
 
+    private fun tryOfflineCommand(userGoal: String): AgentStep? {
+        val q = userGoal.trim().lowercase()
+        val openPrefixes = listOf("открой ", "зайди в ", "запусти ", "открыть ", "open ")
+        for (pref in openPrefixes) {
+            if (q.startsWith(pref)) {
+                val app = userGoal.trim().substring(pref.length).trim()
+                if (app.isNotEmpty()) {
+                    return AgentStep("open_app", target = app, reply = "Интернет сейчас не нужен — открываю $app!")
+                }
+            }
+        }
+        return when {
+            q == "назад" || q == "выйди" -> AgentStep("back", reply = "Возвращаюсь назад!")
+            q == "домой" || q == "на главный" -> AgentStep("home", reply = "Перехожу на главный экран!")
+            q.contains("вниз") || q.contains("листай") -> AgentStep("scroll_down", reply = "Листаю вниз!")
+            q.contains("вверх") -> AgentStep("scroll_up", reply = "Листаю вверх!")
+            else -> null
+        }
+    }
+
+    fun askCuriosity(prefs: PrefsManager, screenJson: String, screenB64: String?): String? {
+        val key = prefs.apiKey.trim()
+        if (key.isBlank()) return null
+        val prompt = """
+            ${prefs.personality}
+            Ты сейчас видишь экран телефона (элементы: ${screenJson.take(1200)}).
+            Скажи ОДНУ короткую, живую и любопытную фразу или вопрос (до 15 слов) о том, что происходит на экране. Без JSON, просто текст.
+        """.trimIndent()
+        return try {
+            val res = callModel(prefs, prompt, screenB64, expectJson = false).trim()
+            if (res.length in 5..140 && !res.contains("{")) res else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun decideNextStep(
         prefs: PrefsManager,
         userGoal: String,
         screenJson: String,
+        screenB64: String?,
+        screenW: Int,
+        screenH: Int,
         stepHistory: List<String>,
         clipboardSnippet: String
     ): AgentStep {
         val key = prefs.apiKey.trim()
         if (key.isBlank()) {
-            return AgentStep("done", reply = "Укажите API-ключ в настройках приложения!")
+            return AgentStep("done", reply = "Ой, ты ещё не вписал API-ключ в настройках! Загляни туда, и я всё смогу!")
         }
 
         val historyText = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
         val modeNote = when (prefs.workMode) {
-            "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не выполняй клики без явной просьбы (используй action=\"done\" и напиши ответ в reply)."
-            "companion" -> "Режим КОМПАНЬОН: общайся кратко и мило в reply, action=\"done\"."
-            else -> "Режим АГЕНТ: можешь управлять телефоном пошагово."
+            "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не нажимай кнопки без просьбы (ставь action=\"done\")."
+            "companion" -> "Режим КОМПАНЬОН: просто поболтай с пользователем в reply, action=\"done\"."
+            else -> "Режим АГЕНТ: можешь управлять телефоном, играть, свайпать и рисовать."
         }
 
         val systemPrompt = """
             ${prefs.personality}
             $modeNote
+            Разрешение экрана: ${screenW}x${screenH}.
             Предпочтения пользователя: "${prefs.userNotes}"
             Недавний диалог:
             $historyText
             ОБЩАЯ ЦЕЛЬ ПОЛЬЗОВАТЕЛЯ: "$userGoal"
             Уже выполненные шаги: $stepHistory
             Буфер обмена: "${clipboardSnippet.take(160)}"
-            Элементы текущего экрана (JSON с координатами x, y): $screenJson
+            Элементы интерфейса (JSON): $screenJson
 
-            СТРОГИЕ ПРАВИЛА:
-            1. Если в цели 2 и более задач (например: "открой X и напиши Y"), НЕ ставь action="done", пока ВСЕ части цели не будут полностью выполнены!
-            2. Для "click" и "type" указывай точные "x" и "y" из JSON (и "target"). Если нужного элемента нет на экране, используй "scroll_down" или "open_app".
-            3. НИКОГДА не нажимай и не открывай само приложение "Miku AI Помощник".
-            4. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
-            5. Верни ТОЛЬКО валидный JSON-объект:
-            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "text": "текст ввода", "reply": "короткий понятный статус на русском", "requires_confirm": false}
+            ПРАВИЛА:
+            1. Если на скриншоте шахматы, игра или холст для рисования — ориентируйся по картинке и координатам от 0..$screenW и 0..$screenH!
+            2. Для перемещения фигур/свайпов используй "swipe" с "x","y" (откуда) и "x2","y2" (куда).
+            3. Для рисования в приложении рисования используй "draw" с массивом "points": [[x1,y1],[x2,y2],...].
+            4. Если в цели 2 и более задач (напр. "открой X и напиши Y"), НЕ ставь "done", пока не выполнишь ВСЕ части.
+            5. НИКОГДА не открывай и не нажимай на "Miku AI Помощник".
+            6. При отправке сообщений или важных действиях ставь "requires_confirm": true.
+            7. Ответь ТОЛЬКО валидным JSON-объектом:
+            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "points": [[300,600],[500,800]], "text": "текст", "reply": "живой ответ Мику", "requires_confirm": false}
         """.trimIndent()
 
-        val rawText = when (prefs.provider) {
-            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-3.5-flash-lite" }, systemPrompt)
-            "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, systemPrompt)
-            else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, systemPrompt)
+        var lastEx: Exception? = null
+        for (attempt in 1..2) {
+            try {
+                val rawText = callModel(prefs, systemPrompt, screenB64, expectJson = true)
+                val clean = extractJsonObject(rawText)
+                val cmd = JSONObject(clean)
+                val pts = mutableListOf<Pair<Int, Int>>()
+                val pArr = cmd.optJSONArray("points")
+                if (pArr != null) {
+                    for (i in 0 until pArr.length()) {
+                        val pair = pArr.optJSONArray(i)
+                        if (pair != null && pair.length() >= 2) {
+                            pts.add(pair.optInt(0) to pair.optInt(1))
+                        }
+                    }
+                }
+                return AgentStep(
+                    action = cmd.optString("action", "done"),
+                    target = cmd.optString("target", ""),
+                    text = cmd.optString("text", ""),
+                    reply = cmd.optString("reply", "Готово!"),
+                    x = cmd.optInt("x", -1),
+                    y = cmd.optInt("y", -1),
+                    x2 = cmd.optInt("x2", -1),
+                    y2 = cmd.optInt("y2", -1),
+                    points = pts,
+                    requiresConfirm = cmd.optBoolean("requires_confirm", false)
+                )
+            } catch (e: Exception) {
+                lastEx = e
+                val msg = e.message.orEmpty()
+                if (attempt == 1 && (msg.contains("503") || msg.contains("429"))) {
+                    Thread.sleep(1100)
+                    continue
+                }
+                break
+            }
         }
 
-        val clean = extractJsonObject(rawText)
-        return try {
-            val cmd = JSONObject(clean)
-            AgentStep(
-                action = cmd.optString("action", "done"),
-                target = cmd.optString("target", ""),
-                text = cmd.optString("text", ""),
-                reply = cmd.optString("reply", "Готово!"),
-                x = cmd.optInt("x", -1),
-                y = cmd.optInt("y", -1),
-                requiresConfirm = cmd.optBoolean("requires_confirm", false)
-            )
-        } catch (_: Exception) {
-            // Never leak raw JSON/code to user speech bubble
-            val safeText = rawText.replace(Regex("\\{.*\\}", RegexOption.DOT_MATCHES_ALL), "").trim()
-            AgentStep("done", reply = safeText.ifBlank { "Не удалось распознать шаг, попробуйте уточнить команду." }.take(180))
+        // Offline / friendly Miku fallback — never show raw HTTP/JSON errors!
+        if (lastEx is UnknownHostException || lastEx is ConnectException) {
+            tryOfflineCommand(userGoal)?.let { return it }
+            return AgentStep("done", reply = "Упс, похоже, нет интернета! Но я всё равно могу открыть нужное приложение по команде «открой ...»!")
+        }
+        if (lastEx is SocketTimeoutException) {
+            tryOfflineCommand(userGoal)?.let { return it }
+            return AgentStep("done", reply = "Ой, я задумалась слишком глубоко и сеть не успела ответить... Повтори, пожалуйста!")
+        }
+        val errMsg = lastEx?.message.orEmpty()
+        if (errMsg.contains("503") || errMsg.contains("429")) {
+            return AgentStep("done", reply = "Серверы сейчас перегружены желающими! Давай попробуем ещё раз через пару секунд!")
+        }
+        return AgentStep("done", reply = "Ой-ой, что-то пошло не по плану! Скажи мне ещё разок, что сделать?")
+    }
+
+    private fun callModel(prefs: PrefsManager, prompt: String, screenB64: String?, expectJson: Boolean): String {
+        val key = prefs.apiKey.trim()
+        return when (prefs.provider) {
+            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-3.5-flash-lite" }, prompt, screenB64)
+            "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, prompt, screenB64)
+            else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, prompt, screenB64, expectJson)
         }
     }
 
@@ -93,17 +180,22 @@ object AgentBrain {
         return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
     }
 
-    private fun callGemini(apiKey: String, model: String, prompt: String): String {
+    private fun callGemini(apiKey: String, model: String, prompt: String, screenB64: String?, expectJson: Boolean): String {
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (!screenB64.isNullOrBlank()) {
+            parts.put(JSONObject().put("inlineData", JSONObject().apply {
+                put("mimeType", "image/jpeg")
+                put("data", screenB64)
+            }))
+        }
         val body = JSONObject().apply {
-            put("contents", JSONArray().put(
-                JSONObject().put("parts", JSONArray().put(
-                    JSONObject().put("text", prompt)
-                ))
-            ))
-            put("generationConfig", JSONObject().apply {
-                put("responseMimeType", "application/json")
-            })
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            if (expectJson) {
+                put("generationConfig", JSONObject().apply {
+                    put("responseMimeType", "application/json")
+                })
+            }
         }
         val res = postJson(url, body.toString(), emptyMap())
         val root = JSONObject(res)
@@ -115,11 +207,18 @@ object AgentBrain {
             .getString("text")
     }
 
-    private fun callOpenAiCompatible(url: String, apiKey: String, model: String, prompt: String): String {
+    private fun callOpenAiCompatible(url: String, apiKey: String, model: String, prompt: String, screenB64: String?): String {
+        val content: Any = if (!screenB64.isNullOrBlank()) {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", prompt))
+                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenB64")))
+        } else {
+            prompt
+        }
         val body = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().put(
-                JSONObject().put("role", "user").put("content", prompt)
+                JSONObject().put("role", "user").put("content", content)
             ))
         }
         val res = postJson(url, body.toString(), mapOf("Authorization" to "Bearer $apiKey"))

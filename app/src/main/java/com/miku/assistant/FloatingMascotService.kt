@@ -586,10 +586,14 @@ class FloatingMascotService : Service() {
                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
                 val maxSteps = if (prefs.workMode == "agent") 12 else 1
 
+                val sw = resources.displayMetrics.widthPixels
+                val sh = resources.displayMetrics.heightPixels
+
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
                     val screen = acc?.dumpScreenElements() ?: "[]"
-                    val step = AgentBrain.decideNextStep(prefs, goal, screen, stepHistory, clip)
+                    val screenB64 = acc?.captureScreenBase64()
+                    val step = AgentBrain.decideNextStep(prefs, goal, screen, screenB64, sw, sh, stepHistory, clip)
 
                     if (step.reply.isNotBlank()) {
                         showUndertaleSpeech(step.reply)
@@ -602,13 +606,13 @@ class FloatingMascotService : Service() {
                     }
 
                     if (acc == null) {
-                        showUndertaleSpeech("Для нажатий включите Спец. возможности!")
+                        showUndertaleSpeech("Включи Спец. возможности в настройках, чтобы я могла нажимать!")
                         break
                     }
 
                     if (prefs.safeMode && step.requiresConfirm) {
                         if (!askUserConfirm("${step.action}: ${step.target} ${step.text}")) {
-                            showUndertaleSpeech("Отменено!")
+                            showUndertaleSpeech("Хорошо, отменяю!")
                             break
                         }
                     }
@@ -623,6 +627,18 @@ class FloatingMascotService : Service() {
                             } else {
                                 acc.clickByText(step.target)
                             }
+                        }
+                        "swipe" -> {
+                            if (step.x > 0 && step.y > 0 && step.x2 > 0 && step.y2 > 0) {
+                                walkToAndWait(step.x, step.y)
+                                performUnblockedSwipe(acc, step.x, step.y, step.x2, step.y2)
+                            } else false
+                        }
+                        "draw" -> {
+                            if (step.points.size >= 2) {
+                                walkToAndWait(step.points[0].first, step.points[0].second)
+                                performUnblockedDraw(acc, step.points)
+                            } else false
                         }
                         "type" -> {
                             val pt = if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findEditableCoords(step.target)
@@ -640,10 +656,10 @@ class FloatingMascotService : Service() {
                         else -> false
                     }
                     stepHistory.add("${step.action}(${step.target}) -> $ok")
-                    Thread.sleep(if (step.action == "open_app") 1650 else 950)
+                    Thread.sleep(if (step.action == "open_app") 1500 else 420)
                 }
-            } catch (e: Exception) {
-                showUndertaleSpeech("Ошибка: ${e.message}")
+            } catch (_: Exception) {
+                showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
             } finally {
                 handler.postDelayed({
                     isThinking = false

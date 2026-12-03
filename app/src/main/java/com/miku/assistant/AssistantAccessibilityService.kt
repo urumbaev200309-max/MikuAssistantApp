@@ -3,15 +3,22 @@ package com.miku.assistant
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Point
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class AssistantAccessibilityService : AccessibilityService() {
 
@@ -74,6 +81,49 @@ class AssistantAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun captureScreenBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        var resultB64: String? = null
+        val latch = CountDownLatch(1)
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuf = screenshot.hardwareBuffer
+                            val bmp = Bitmap.wrapHardwareBuffer(hwBuf, screenshot.colorSpace)
+                            if (bmp != null) {
+                                val soft = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                                val targetW = 360
+                                val targetH = (soft.height * (targetW.toFloat() / soft.width)).toInt().coerceAtLeast(1)
+                                val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                                val baos = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos)
+                                resultB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                scaled.recycle()
+                                soft.recycle()
+                                bmp.recycle()
+                            }
+                            hwBuf.close()
+                        } catch (_: Exception) {
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+        }
+        return resultB64
+    }
+
     fun findCoordsByText(query: String): Point? {
         val q = query.lowercase().trim()
         if (q.isEmpty()) return null
@@ -99,7 +149,30 @@ class AssistantAccessibilityService : AccessibilityService() {
     fun tapAt(x: Int, y: Int): Boolean {
         if (x <= 0 || y <= 0) return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 70)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 65)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun swipeOrDrag(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 280L): Boolean {
+        if (x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0) return false
+        val path = Path().apply {
+            moveTo(x1.toFloat(), y1.toFloat())
+            lineTo(x2.toFloat(), y2.toFloat())
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(100L, 1200L))
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun drawPath(points: List<Pair<Int, Int>>): Boolean {
+        if (points.size < 2) return false
+        val path = Path().apply {
+            moveTo(points[0].first.toFloat(), points[0].second.toFloat())
+            for (i in 1 until points.size) {
+                lineTo(points[i].first.toFloat(), points[i].second.toFloat())
+            }
+        }
+        val dur = (points.size * 75L).coerceIn(250L, 2200L)
+        val stroke = GestureDescription.StrokeDescription(path, 0, dur)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
@@ -138,17 +211,13 @@ class AssistantAccessibilityService : AccessibilityService() {
     fun scrollScreen(down: Boolean): Boolean {
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
-        val path = Path().apply {
-            if (down) {
-                moveTo(w / 2f, h * 0.72f)
-                lineTo(w / 2f, h * 0.28f)
-            } else {
-                moveTo(w / 2f, h * 0.28f)
-                lineTo(w / 2f, h * 0.72f)
-            }
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return swipeOrDrag(
+            (w / 2f).toInt(),
+            (if (down) h * 0.72f else h * 0.28f).toInt(),
+            (w / 2f).toInt(),
+            (if (down) h * 0.28f else h * 0.72f).toInt(),
+            300L
+        )
     }
 
     fun openAppByName(appName: String): Boolean {
