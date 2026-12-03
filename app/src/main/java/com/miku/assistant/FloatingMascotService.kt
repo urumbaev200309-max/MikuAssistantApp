@@ -59,6 +59,8 @@ class FloatingMascotService : Service() {
     private var lowBattery = false
     private var lastInteractTime = System.currentTimeMillis()
     private var lastTapTime = 0L
+    private var lastScreenHash = 0
+    private var lastCuriosityTime = 0L
 
     private val cancelFlag = AtomicBoolean(false)
     private val stopTypingFlag = AtomicBoolean(false)
@@ -131,6 +133,30 @@ class FloatingMascotService : Service() {
                         val blink = tickCount % 16 == 0
                         mascotView.setImageResource(if (blink) R.drawable.miku_blink else R.drawable.miku_idle)
                     }
+                }
+            }
+            if (!isSleeping && !isThinking && panelView == null && speechBubble == null && tickCount % 90 == 0 && prefs.workMode != "companion") {
+                val acc = AssistantAccessibilityService.instance
+                if (acc != null) {
+                    val snap = acc.dumpScreenElements()
+                    val h = snap.hashCode()
+                    if (lastScreenHash != 0 && h != lastScreenHash) {
+                        mascotView.setImageResource(R.drawable.miku_surprised)
+                        handler.postDelayed({
+                            if (!isThinking && !isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+                        }, 900)
+                        if (now - lastCuriosityTime > 45000L && Math.random() < 0.4 && snap.length > 10) {
+                            lastCuriosityTime = now
+                            thread {
+                                val b64 = acc.captureScreenBase64()
+                                val q = AgentBrain.askCuriosity(prefs, snap, b64)
+                                if (!q.isNullOrBlank() && !isThinking && panelView == null) {
+                                    showUndertaleSpeech(q)
+                                }
+                            }
+                        }
+                    }
+                    lastScreenHash = h
                 }
             }
             handler.postDelayed(this, delay)
@@ -296,6 +322,42 @@ class FloatingMascotService : Service() {
         Thread.sleep(60)
         val ok = acc.tapAt(x, y)
         Thread.sleep(240)
+        handler.post {
+            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            windowManager.updateViewLayout(mascotView, mascotParams)
+        }
+        return ok
+    }
+
+    private fun performUnblockedSwipe(acc: AssistantAccessibilityService, x1: Int, y1: Int, x2: Int, y2: Int): Boolean {
+        val latch = CountDownLatch(1)
+        handler.post {
+            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowManager.updateViewLayout(mascotView, mascotParams)
+            latch.countDown()
+        }
+        latch.await()
+        Thread.sleep(50)
+        val ok = acc.swipeOrDrag(x1, y1, x2, y2, 300L)
+        Thread.sleep(320)
+        handler.post {
+            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            windowManager.updateViewLayout(mascotView, mascotParams)
+        }
+        return ok
+    }
+
+    private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean {
+        val latch = CountDownLatch(1)
+        handler.post {
+            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowManager.updateViewLayout(mascotView, mascotParams)
+            latch.countDown()
+        }
+        latch.await()
+        Thread.sleep(50)
+        val ok = acc.drawPath(pts)
+        Thread.sleep((pts.size * 75L).coerceIn(300L, 2300L))
         handler.post {
             mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             windowManager.updateViewLayout(mascotView, mascotParams)
