@@ -43,17 +43,18 @@ object AgentBrain {
             Предпочтения пользователя: "${prefs.userNotes}"
             Недавний диалог:
             $historyText
-            Текущий запрос: "$userGoal"
-            Уже сделанные шаги: $stepHistory
-            Буфер обмена: "${clipboardSnippet.take(180)}"
-            Элементы экрана (JSON с координатами x, y): $screenJson
+            ОБЩАЯ ЦЕЛЬ ПОЛЬЗОВАТЕЛЯ: "$userGoal"
+            Уже выполненные шаги: $stepHistory
+            Буфер обмена: "${clipboardSnippet.take(160)}"
+            Элементы текущего экрана (JSON с координатами x, y): $screenJson
 
-            Правила:
-            1. Для "click" и "type" ВСЕГДА указывай точные координаты "x" и "y" нужного элемента из JSON (и "target" с текстом/id).
-            2. Проверяй прошлые шаги: если действие не сработало, попробуй scroll_down, back или open_app.
-            3. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
-            4. Ответь ТОЛЬКО одним JSON-объектом без markdown:
-            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "text": "текст ввода", "reply": "ответ пользователю", "requires_confirm": false}
+            СТРОГИЕ ПРАВИЛА:
+            1. Если в цели 2 и более задач (например: "открой X и напиши Y"), НЕ ставь action="done", пока ВСЕ части цели не будут полностью выполнены!
+            2. Для "click" и "type" указывай точные "x" и "y" из JSON (и "target"). Если нужного элемента нет на экране, используй "scroll_down" или "open_app".
+            3. НИКОГДА не нажимай и не открывай само приложение "Miku AI Помощник".
+            4. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
+            5. Верни ТОЛЬКО валидный JSON-объект:
+            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "text": "текст ввода", "reply": "короткий понятный статус на русском", "requires_confirm": false}
         """.trimIndent()
 
         val rawText = when (prefs.provider) {
@@ -62,12 +63,7 @@ object AgentBrain {
             else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, systemPrompt)
         }
 
-        val clean = rawText.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-
+        val clean = extractJsonObject(rawText)
         return try {
             val cmd = JSONObject(clean)
             AgentStep(
@@ -80,8 +76,21 @@ object AgentBrain {
                 requiresConfirm = cmd.optBoolean("requires_confirm", false)
             )
         } catch (_: Exception) {
-            AgentStep("done", reply = clean.take(220))
+            // Never leak raw JSON/code to user speech bubble
+            val safeText = rawText.replace(Regex("\\{.*\\}", RegexOption.DOT_MATCHES_ALL), "").trim()
+            AgentStep("done", reply = safeText.ifBlank { "Не удалось распознать шаг, попробуйте уточнить команду." }.take(180))
         }
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val trimmed = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
     }
 
     private fun callGemini(apiKey: String, model: String, prompt: String): String {
@@ -92,6 +101,9 @@ object AgentBrain {
                     JSONObject().put("text", prompt)
                 ))
             ))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+            })
         }
         val res = postJson(url, body.toString(), emptyMap())
         val root = JSONObject(res)

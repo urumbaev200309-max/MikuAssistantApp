@@ -226,6 +226,31 @@ class FloatingMascotService : Service() {
     }
 
 
+    private fun makeDraggable(view: android.view.View, params: WindowManager.LayoutParams) {
+        var sx = 0
+        var sy = 0
+        var tx = 0f
+        var ty = 0f
+        view.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = params.x
+                    sy = params.y
+                    tx = ev.rawX
+                    ty = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = sx + (ev.rawX - tx).toInt()
+                    params.y = sy + (ev.rawY - ty).toInt()
+                    windowManager.updateViewLayout(view, params)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun walkToAndWait(targetX: Int, targetY: Int) {
         if (targetX <= 0 || targetY <= 0) return
         val latch = CountDownLatch(1)
@@ -234,19 +259,22 @@ class FloatingMascotService : Service() {
         val destY = (targetY - size / 2).coerceAtLeast(0)
         val startX = mascotParams.x
         val startY = mascotParams.y
-        val steps = 10
+        val frames = 34
         var i = 0
         val r = object : Runnable {
             override fun run() {
                 i += 1
-                val t = i.toFloat() / steps
-                mascotParams.x = (startX + (destX - startX) * t).toInt()
-                mascotParams.y = (startY + (destY - startY) * t).toInt()
+                val t = i.toFloat() / frames
+                val ease = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                mascotParams.x = (startX + (destX - startX) * ease).toInt()
+                mascotParams.y = (startY + (destY - startY) * ease).toInt()
                 mascotView.scaleX = if (destX < startX) -1f else 1f
-                mascotView.setImageResource(if (i % 2 == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
+                if (i % 5 == 0) {
+                    mascotView.setImageResource(if ((i / 5) % 2 == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
+                }
                 windowManager.updateViewLayout(mascotView, mascotParams)
-                if (i < steps) {
-                    handler.postDelayed(this, 32)
+                if (i < frames) {
+                    handler.postDelayed(this, 16)
                 } else {
                     mascotView.setImageResource(R.drawable.miku_idle)
                     latch.countDown()
@@ -265,8 +293,9 @@ class FloatingMascotService : Service() {
             latch.countDown()
         }
         latch.await()
+        Thread.sleep(60)
         val ok = acc.tapAt(x, y)
-        Thread.sleep(160)
+        Thread.sleep(240)
         handler.post {
             mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             windowManager.updateViewLayout(mascotView, mascotParams)
@@ -327,9 +356,11 @@ class FloatingMascotService : Service() {
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                     PixelFormat.TRANSLUCENT
                 ).apply {
-                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    y = 85
+                    gravity = Gravity.TOP or Gravity.START
+                    x = (resources.displayMetrics.widthPixels * 0.06).toInt()
+                    y = 75
                 }
+                makeDraggable(box, lp)
                 speechBubble = box
                 speechTextView = tv
                 windowManager.addView(box, lp)
@@ -484,8 +515,13 @@ class FloatingMascotService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.CENTER }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (resources.displayMetrics.widthPixels * 0.06).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.32).toInt()
+        }
 
+        makeDraggable(container, pParams)
         panelView = container
         windowManager.addView(container, pParams)
     }
@@ -548,7 +584,7 @@ class FloatingMascotService : Service() {
                 val acc = AssistantAccessibilityService.instance
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                val maxSteps = if (prefs.workMode == "agent") 8 else 1
+                val maxSteps = if (prefs.workMode == "agent") 12 else 1
 
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
@@ -604,7 +640,7 @@ class FloatingMascotService : Service() {
                         else -> false
                     }
                     stepHistory.add("${step.action}(${step.target}) -> $ok")
-                    Thread.sleep(950)
+                    Thread.sleep(if (step.action == "open_app") 1650 else 950)
                 }
             } catch (e: Exception) {
                 showUndertaleSpeech("Ошибка: ${e.message}")
