@@ -11,6 +11,8 @@ data class AgentStep(
     val target: String = "",
     val text: String = "",
     val reply: String = "",
+    val x: Int = -1,
+    val y: Int = -1,
     val requiresConfirm: Boolean = false
 )
 
@@ -44,19 +46,20 @@ object AgentBrain {
             Текущий запрос: "$userGoal"
             Уже сделанные шаги: $stepHistory
             Буфер обмена: "${clipboardSnippet.take(180)}"
-            Экран (JSON): $screenJson
+            Элементы экрана (JSON с координатами x, y): $screenJson
 
             Правила:
-            1. Проверяй прошлые шаги: если действие не сработало, попробуй scroll_down, back или open_app.
-            2. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
-            3. Ответь ТОЛЬКО одним JSON-объектом без markdown:
-            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "text": "текст ввода", "reply": "ответ пользователю", "requires_confirm": false}
+            1. Для "click" и "type" ВСЕГДА указывай точные координаты "x" и "y" нужного элемента из JSON (и "target" с текстом/id).
+            2. Проверяй прошлые шаги: если действие не сработало, попробуй scroll_down, back или open_app.
+            3. Если действие отправляет сообщение, удаляет или оплачивает — ставь "requires_confirm": true.
+            4. Ответь ТОЛЬКО одним JSON-объектом без markdown:
+            {"action": "open_app"|"click"|"type"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "text": "текст ввода", "reply": "ответ пользователю", "requires_confirm": false}
         """.trimIndent()
 
         val rawText = when (prefs.provider) {
-            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-2.5-flash" }, systemPrompt)
+            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-3.5-flash-lite" }, systemPrompt)
             "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, systemPrompt)
-            else -> callGemini(key, prefs.modelName.ifBlank { "gemini-2.5-flash" }, systemPrompt)
+            else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, systemPrompt)
         }
 
         val clean = rawText.trim()
@@ -72,6 +75,8 @@ object AgentBrain {
                 target = cmd.optString("target", ""),
                 text = cmd.optString("text", ""),
                 reply = cmd.optString("reply", "Готово!"),
+                x = cmd.optInt("x", -1),
+                y = cmd.optInt("y", -1),
                 requiresConfirm = cmd.optBoolean("requires_confirm", false)
             )
         } catch (_: Exception) {
@@ -119,8 +124,8 @@ object AgentBrain {
             setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
             doOutput = true
-            connectTimeout = 12000
-            readTimeout = 18000
+            connectTimeout = 15000
+            readTimeout = 35000
         }
         OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream

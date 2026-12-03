@@ -225,6 +225,55 @@ class FloatingMascotService : Service() {
         handler.post(walkRunnable)
     }
 
+
+    private fun walkToAndWait(targetX: Int, targetY: Int) {
+        if (targetX <= 0 || targetY <= 0) return
+        val latch = CountDownLatch(1)
+        val size = if (isMini) 88 else 140
+        val destX = (targetX - size / 2).coerceAtLeast(0)
+        val destY = (targetY - size / 2).coerceAtLeast(0)
+        val startX = mascotParams.x
+        val startY = mascotParams.y
+        val steps = 10
+        var i = 0
+        val r = object : Runnable {
+            override fun run() {
+                i += 1
+                val t = i.toFloat() / steps
+                mascotParams.x = (startX + (destX - startX) * t).toInt()
+                mascotParams.y = (startY + (destY - startY) * t).toInt()
+                mascotView.scaleX = if (destX < startX) -1f else 1f
+                mascotView.setImageResource(if (i % 2 == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
+                windowManager.updateViewLayout(mascotView, mascotParams)
+                if (i < steps) {
+                    handler.postDelayed(this, 32)
+                } else {
+                    mascotView.setImageResource(R.drawable.miku_idle)
+                    latch.countDown()
+                }
+            }
+        }
+        handler.post(r)
+        latch.await()
+    }
+
+    private fun performUnblockedTap(acc: AssistantAccessibilityService, x: Int, y: Int): Boolean {
+        val latch = CountDownLatch(1)
+        handler.post {
+            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowManager.updateViewLayout(mascotView, mascotParams)
+            latch.countDown()
+        }
+        latch.await()
+        val ok = acc.tapAt(x, y)
+        Thread.sleep(160)
+        handler.post {
+            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            windowManager.updateViewLayout(mascotView, mascotParams)
+        }
+        return ok
+    }
+
     private fun toggleMiniMode() {
         isMini = !isMini
         val sz = if (isMini) 88 else 140
@@ -530,8 +579,24 @@ class FloatingMascotService : Service() {
 
                     val ok = when (step.action) {
                         "open_app" -> acc.openAppByName(step.target)
-                        "click" -> acc.clickByText(step.target)
-                        "type" -> acc.typeIntoField(step.target, step.text)
+                        "click" -> {
+                            val pt = if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findCoordsByText(step.target)
+                            if (pt != null) {
+                                walkToAndWait(pt.x, pt.y)
+                                performUnblockedTap(acc, pt.x, pt.y) || acc.clickByText(step.target)
+                            } else {
+                                acc.clickByText(step.target)
+                            }
+                        }
+                        "type" -> {
+                            val pt = if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findEditableCoords(step.target)
+                            if (pt != null) {
+                                walkToAndWait(pt.x, pt.y)
+                                performUnblockedTap(acc, pt.x, pt.y)
+                                Thread.sleep(120)
+                            }
+                            acc.typeIntoField(step.target, step.text)
+                        }
                         "scroll_down" -> acc.scrollScreen(true)
                         "scroll_up" -> acc.scrollScreen(false)
                         "back" -> acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
