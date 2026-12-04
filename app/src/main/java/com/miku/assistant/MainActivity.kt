@@ -39,7 +39,10 @@ class MainActivity : AppCompatActivity() {
         val pink = Color.parseColor("#FF4D8D")
 
         val scroll = ScrollView(this).apply {
-            setBackgroundResource(R.drawable.panel_bg_miku)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#1CE8C8"), Color.parseColor("#A5F5EA"), Color.parseColor("#F2FFFD"))
+            )
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -65,21 +68,30 @@ class MainActivity : AppCompatActivity() {
         fun neonBtn(txt: String, borderColor: Int, onClick: (Button) -> Unit): Button {
             return Button(this).apply {
                 text = txt
+                isAllCaps = false
                 setTextColor(Color.WHITE)
-                background = neonBox(cardFill, borderColor, 22f)
-                setPadding(24, 20, 24, 20)
+                background = neonBox(cardFill, borderColor, 42f)
+                setPadding(28, 18, 28, 18)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 10, 0, 0) }
                 layoutParams = lp
+                setOnTouchListener { v, ev ->
+                    when (ev.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
+                    }
+                    false
+                }
                 setOnClickListener { onClick(this) }
             }
         }
 
         val title = TextView(this).apply {
-            text = "Miku Assistant 3.5"
-            setTextColor(Color.WHITE)
+            text = "Miku Assistant 4.1"
+            setTextColor(Color.parseColor("#052B30"))
             textSize = 24f
         }
         val subtitle = TextView(this).apply {
@@ -151,25 +163,25 @@ class MainActivity : AppCompatActivity() {
 
         val safeCheck = CheckBox(this).apply {
             text = "Безопасный режим (подтверждать важные действия)"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#07363B"))
             isChecked = pm.safeMode
             setOnCheckedChangeListener { _, v -> pm.safeMode = v }
         }
         val beepCheck = CheckBox(this).apply {
             text = "Писк текста в стиле Undertale"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#07363B"))
             isChecked = pm.beepEnabled
             setOnCheckedChangeListener { _, v -> pm.beepEnabled = v }
         }
         val voiceLoopCheck = CheckBox(this).apply {
             text = "Непрерывный голосовой диалог"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#07363B"))
             isChecked = pm.voiceLoop
             setOnCheckedChangeListener { _, v -> pm.voiceLoop = v }
         }
         val ttsCheck = CheckBox(this).apply {
             text = "Озвучивать ответы голосом (TTS)"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#07363B"))
             isChecked = pm.ttsEnabled
             setOnCheckedChangeListener { _, v -> pm.ttsEnabled = v }
         }
@@ -180,7 +192,7 @@ class MainActivity : AppCompatActivity() {
 
         val momentsCheck = CheckBox(this).apply {
             text = "Разрешить Мику иногда сохранять интересные скриншоты в Pictures/Miku Moments (по согласию)"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#07363B"))
             isChecked = pm.saveMikuMoments
             setOnCheckedChangeListener { _, enabled ->
                 pm.saveMikuMoments = enabled

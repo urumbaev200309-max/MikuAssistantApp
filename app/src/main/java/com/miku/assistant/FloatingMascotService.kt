@@ -90,21 +90,14 @@ class FloatingMascotService : Service() {
         }
     }
 
-    private fun neonBg(strokeColor: Int = teal, radius: Float = 28f): android.graphics.drawable.Drawable {
-        val grad = GradientDrawable(
+    private fun neonBg(strokeColor: Int = teal, radius: Float = 38f): GradientDrawable {
+        return GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#EB0B3B3E"), Color.parseColor("#EB135B60"))
+            intArrayOf(Color.parseColor("#EA082F33"), Color.parseColor("#EA12565B"))
         ).apply {
             setStroke(3, strokeColor)
             cornerRadius = radius
         }
-        return try {
-            val art = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.panel_bg_miku)?.mutate()
-            if (art != null) {
-                art.alpha = 52
-                android.graphics.drawable.LayerDrawable(arrayOf(grad, art))
-            } else grad
-        } catch (_: Exception) { grad }
     }
 
     private val walkRunnable = object : Runnable {
@@ -292,7 +285,15 @@ class FloatingMascotService : Service() {
             }
         }
 
+        mascotView.scaleX = 0.2f
+        mascotView.scaleY = 0.2f
+        mascotView.alpha = 0f
         windowManager.addView(mascotView, mascotParams)
+        mascotView.animate()
+            .scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(420)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.6f))
+            .start()
         handler.postDelayed({
             if (!isThinking && !isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
         }, 1200)
@@ -511,7 +512,15 @@ class FloatingMascotService : Service() {
                 makeDraggable(box, lp)
                 speechBubble = box
                 speechTextView = tv
+                box.scaleX = 0.88f
+                box.scaleY = 0.88f
+                box.alpha = 0f
                 windowManager.addView(box, lp)
+                box.animate()
+                    .scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(240)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
+                    .start()
             }
             speechTextView?.text = ""
             if (prefs.ttsEnabled) speaker.speak(fullText)
@@ -587,152 +596,223 @@ class FloatingMascotService : Service() {
 
     private fun toggleConsolePanel() {
         if (panelView != null) {
-            windowManager.removeView(panelView)
+            val closing = panelView
             panelView = null
+            closing?.animate()?.scaleX(0.88f)?.scaleY(0.88f)?.alpha(0f)?.setDuration(160)?.withEndAction {
+                try { windowManager.removeView(closing) } catch (_: Exception) {}
+            }?.start()
             mascotView.setImageResource(R.drawable.miku_idle)
             return
         }
 
         val statusText = TextView(this).apply {
-            text = "初音ミク  •  MIKU OS\n${prefs.workMode.uppercase()} MODE  /  ONLINE"
-            setTextColor(teal)
-            textSize = 15f
-            setPadding(4, 0, 4, 14)
+            text = "MIKU OS  •  ${prefs.workMode.uppercase()}"
+            setTextColor(Color.parseColor("#8CF7EB"))
+            textSize = 13f
+            setPadding(4, 0, 4, 10)
         }
 
         val input = EditText(this).apply {
             hint = "Напиши команду или вопрос…"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#A8C5CC"))
-            textSize = 16f
-            setPadding(20, 18, 20, 18)
-            background = neonBg(Color.parseColor("#507EDED5"), 18f)
+            setHintTextColor(Color.parseColor("#99D9D4"))
+            textSize = 14f
+            setPadding(22, 14, 22, 14)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#B3062226"))
+                setStroke(2, Color.parseColor("#8000E5CC"))
+                cornerRadius = 32f
+            }
         }
 
-        fun makeBtn(label: String, border: Int, action: () -> Unit): Button {
+        fun makeSoftBtn(label: String, border: Int, fillHex: String = "#CC0D4247", action: () -> Unit): Button {
             return Button(this).apply {
                 text = label
+                isAllCaps = false
                 setTextColor(Color.WHITE)
-                background = neonBg(border, 18f)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 8, 0, 0) }
-                layoutParams = lp
+                textSize = 12.5f
+                setPadding(16, 12, 16, 12)
+                minHeight = 0
+                minimumHeight = 0
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(fillHex))
+                    setStroke(2, border)
+                    cornerRadius = 36f
+                }
+                setOnTouchListener { v, ev ->
+                    when (ev.action) {
+                        MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(85).start()
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(android.view.animation.OvershootInterpolator(1.7f)).start()
+                    }
+                    false
+                }
                 setOnClickListener { action() }
+            }
+        }
+
+        fun rowOf(b1: Button, b2: Button): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 8, 5, 0) }
+                val lp2 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(5, 8, 0, 0) }
+                addView(b1, lp1)
+                addView(b2, lp2)
+            }
+        }
+
+        fun fullRow(b: Button): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 0) }
+                addView(b, lp)
+            }
+        }
+
+        val btnRun = makeSoftBtn("▶ Выполнить", teal, "#D900897B") {
+            val cmd = input.text.toString().trim()
+            if (cmd.isNotEmpty()) {
+                cancelFlag.set(false)
+                windowManager.removeView(panelView)
+                panelView = null
+                executeGoal(cmd)
+            }
+        }
+        val btnVoice = makeSoftBtn("🎤 Голос", pink, "#CC4A1530") {
+            windowManager.removeView(panelView)
+            panelView = null
+            startVoiceInput { spoken -> executeGoal(spoken) }
+        }
+        val btnTorch = makeSoftBtn("🔦 Фонарик", teal) {
+            windowManager.removeView(panelView)
+            panelView = null
+            try {
+                val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                val id = cm.cameraIdList.firstOrNull()
+                if (id != null) {
+                    torchOn = !torchOn
+                    cm.setTorchMode(id, torchOn)
+                    showUndertaleSpeech(if (torchOn) "🔦 Фонарик включён!" else "Фонарик выключен.")
+                }
+            } catch (_: Exception) {
+                showUndertaleSpeech("Не удалось переключить фонарик.")
+            }
+        }
+        val btnTimer = makeSoftBtn("⏱ Таймер 25м", pink) {
+            windowManager.removeView(panelView)
+            panelView = null
+            timerEndMs = System.currentTimeMillis() + 25 * 60 * 1000L
+            showUndertaleSpeech("⏱ Запустила таймер фокуса на 25 минут!")
+        }
+        val btnScan = makeSoftBtn("🩺 Скан", teal) {
+            windowManager.removeView(panelView)
+            panelView = null
+            showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(this@FloatingMascotService)))
+        }
+        val btnAudio = makeSoftBtn(if (InternalAudioService.isListening) "🎧 Выкл. звук" else "🎧 Звук", pink) {
+            windowManager.removeView(panelView)
+            panelView = null
+            if (InternalAudioService.isListening) {
+                stopService(Intent(this@FloatingMascotService, InternalAudioService::class.java))
+                showUndertaleSpeech("Перестала слушать звук внутри телефона.")
+            } else {
+                startActivity(Intent(this@FloatingMascotService, AudioCaptureActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+        }
+        val btnCam = makeSoftBtn("📷 Камера", teal) {
+            windowManager.removeView(panelView)
+            panelView = null
+            executeCameraLook("Расскажи, что ты видишь передо мной?", false)
+        }
+        val btnNotes = makeSoftBtn("📝 Заметки", teal) {
+            val note = input.text.toString().trim()
+            if (note.isNotEmpty()) {
+                prefs.quickNotes = (prefs.quickNotes + "\n• " + note).trim()
+                windowManager.removeView(panelView)
+                panelView = null
+                showUndertaleSpeech("Записала!\n" + prefs.quickNotes)
+            } else {
+                showUndertaleSpeech(if (prefs.quickNotes.isBlank()) "Напиши текст и нажми Заметки!" else "Заметки:\n" + prefs.quickNotes)
+            }
+        }
+        val btnClip = makeSoftBtn("📋 Буфер", teal) {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+            if (clip.isNotEmpty()) input.setText("Помоги с текстом: $clip")
+            else statusText.text = "Буфер пуст"
+        }
+        val btnHist = makeSoftBtn("📜 История", teal) {
+            val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
+            showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist)
+        }
+        val btnStop = makeSoftBtn("⏹ Стоп", pink) {
+            cancelFlag.set(true)
+            speaker.stopSpeaking()
+            stopTypingFlag.set(true)
+            showUndertaleSpeech("Остановлено!")
+        }
+        val btnHide = makeSoftBtn("✖ Убрать", Color.GRAY) { stopSelf() }
+
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(rowOf(btnRun, btnVoice))
+            addView(rowOf(btnScan, btnCam))
+            addView(rowOf(btnTorch, btnTimer))
+            addView(rowOf(btnAudio, btnNotes))
+            addView(rowOf(btnClip, btnHist))
+            addView(rowOf(btnStop, btnHide))
+        }
+
+        val maxScrollH = (resources.displayMetrics.heightPixels * 0.48).toInt()
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            isVerticalScrollBarEnabled = true
+            addView(inner)
+        }
+        // Constrain height dynamically after layout
+        scroll.post {
+            if (scroll.height > maxScrollH) {
+                scroll.layoutParams = scroll.layoutParams.apply { height = maxScrollH }
             }
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = neonBg(pink, 28f)
-            setPadding(28, 24, 28, 24)
+            background = neonBg(teal, 36f)
+            setPadding(22, 20, 22, 20)
             addView(statusText)
             addView(input)
-            addView(makeBtn("▶ Выполнить", teal) {
-                val cmd = input.text.toString().trim()
-                if (cmd.isNotEmpty()) {
-                    cancelFlag.set(false)
-                    windowManager.removeView(panelView)
-                    panelView = null
-                    executeGoal(cmd)
-                }
-            })
-            addView(makeBtn("🎤 Голос (нажмите и говорите)", pink) {
-                windowManager.removeView(panelView)
-                panelView = null
-                startVoiceInput { spoken -> executeGoal(spoken) }
-            })
-            addView(makeBtn("🔦 Фонарик", teal) {
-                windowManager.removeView(panelView)
-                panelView = null
-                try {
-                    val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
-                    val id = cm.cameraIdList.firstOrNull()
-                    if (id != null) {
-                        torchOn = !torchOn
-                        cm.setTorchMode(id, torchOn)
-                        showUndertaleSpeech(if (torchOn) "🔦 Фонарик включён!" else "Фонарик выключен.")
-                    }
-                } catch (_: Exception) {
-                    showUndertaleSpeech("Не удалось переключить фонарик.")
-                }
-            })
-            addView(makeBtn("⏱ Таймер 25 мин", pink) {
-                windowManager.removeView(panelView)
-                panelView = null
-                timerEndMs = System.currentTimeMillis() + 25 * 60 * 1000L
-                showUndertaleSpeech("⏱ Запустила таймер фокуса на 25 минут!")
-            })
-            addView(makeBtn("📝 Быстрая заметка", teal) {
-                val note = input.text.toString().trim()
-                if (note.isNotEmpty()) {
-                    prefs.quickNotes = (prefs.quickNotes + "\n• " + note).trim()
-                    windowManager.removeView(panelView)
-                    panelView = null
-                    showUndertaleSpeech("Записала заметку!\n" + prefs.quickNotes)
-                } else {
-                    showUndertaleSpeech(if (prefs.quickNotes.isBlank()) "Заметок пока нет. Напиши текст в поле и нажми эту кнопку!" else "Твои заметки:\n" + prefs.quickNotes)
-                }
-            })
-            addView(makeBtn("🩺 Скан телефона", teal) {
-                windowManager.removeView(panelView)
-                panelView = null
-                val report = PhoneMonitor.formatReport(PhoneMonitor.scan(this@FloatingMascotService))
-                showUndertaleSpeech(report)
-            })
-            addView(makeBtn(if (InternalAudioService.isListening) "🎧 Выкл. звук телефона" else "🎧 Слушать звук телефона", pink) {
-                windowManager.removeView(panelView)
-                panelView = null
-                if (InternalAudioService.isListening) {
-                    stopService(Intent(this@FloatingMascotService, InternalAudioService::class.java))
-                    showUndertaleSpeech("Перестала слушать звук внутри телефона.")
-                } else {
-                    val i = Intent(this@FloatingMascotService, AudioCaptureActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(i)
-                }
-            })
-            addView(makeBtn("📷 Посмотреть камерой", teal) {
-                windowManager.removeView(panelView)
-                panelView = null
-                executeCameraLook("Расскажи, что ты видишь передо мной?", false)
-            })
-            addView(makeBtn("📋 Буфер обмена", teal) {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                if (clip.isNotEmpty()) input.setText("Помоги с текстом: $clip")
-                else statusText.text = "Буфер пуст"
-            })
-            addView(makeBtn("📜 История диалога", teal) {
-                val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
-                showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist)
-            })
-            addView(makeBtn("⏹ Стоп / Отмена задачи", pink) {
-                cancelFlag.set(true)
-                speaker.stopSpeaking()
-                stopTypingFlag.set(true)
-                showUndertaleSpeech("Остановлено!")
-            })
-            addView(makeBtn("✖ Убрать Мику", Color.GRAY) { stopSelf() })
+            addView(scroll)
         }
 
         val pParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.88).toInt(),
+            (resources.displayMetrics.widthPixels * 0.90).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (resources.displayMetrics.widthPixels * 0.06).toInt()
-            y = (resources.displayMetrics.heightPixels * 0.32).toInt()
+            x = (resources.displayMetrics.widthPixels * 0.05).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.25).toInt()
         }
 
         makeDraggable(container, pParams)
         panelView = container
+        container.scaleX = 0.88f
+        container.scaleY = 0.88f
+        container.alpha = 0f
         windowManager.addView(container, pParams)
+        container.animate()
+            .scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(240)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
+            .start()
     }
 
     private fun askUserConfirm(actionDesc: String): Boolean {
