@@ -508,8 +508,7 @@ class FloatingMascotService : Service() {
         }
 
         val statusText = TextView(this).apply {
-            text = "初音ミク  •  MIKU OS
-${prefs.workMode.uppercase()} MODE  /  ONLINE"
+            text = "初音ミク  •  MIKU OS\n${prefs.workMode.uppercase()} MODE  /  ONLINE"
             setTextColor(teal)
             textSize = 15f
             setPadding(4, 0, 4, 14)
