@@ -678,17 +678,17 @@ class FloatingMascotService : Service() {
             addView(makeBtn("🩺 Скан телефона", teal) {
                 windowManager.removeView(panelView)
                 panelView = null
-                val report = PhoneMonitor.formatReport(PhoneMonitor.scan(this))
+                val report = PhoneMonitor.formatReport(PhoneMonitor.scan(this@FloatingMascotService))
                 showUndertaleSpeech(report)
             })
             addView(makeBtn(if (InternalAudioService.isListening) "🎧 Выкл. звук телефона" else "🎧 Слушать звук телефона", pink) {
                 windowManager.removeView(panelView)
                 panelView = null
                 if (InternalAudioService.isListening) {
-                    stopService(Intent(this, InternalAudioService::class.java))
+                    stopService(Intent(this@FloatingMascotService, InternalAudioService::class.java))
                     showUndertaleSpeech("Перестала слушать звук внутри телефона.")
                 } else {
-                    val i = Intent(this, AudioCaptureActivity::class.java).apply {
+                    val i = Intent(this@FloatingMascotService, AudioCaptureActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     startActivity(i)
@@ -855,7 +855,7 @@ class FloatingMascotService : Service() {
                             } else acc.openAppByName(step.target)
                         }
                         "scan_phone" -> {
-                            showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(this)))
+                            showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(this@FloatingMascotService)))
                             true
                         }
                         "torch_on", "torch_off" -> {
