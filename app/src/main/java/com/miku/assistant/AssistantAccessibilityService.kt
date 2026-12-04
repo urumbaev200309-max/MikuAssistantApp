@@ -130,7 +130,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     /** Saves a user-opted-in snapshot to Pictures/Miku Moments. Android's system capture callback
      * is used; this does not start a recording or silently capture video. */
     fun saveCurrentScreenshotToGallery(title: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         var saved = false
         val latch = CountDownLatch(1)
         try {
