@@ -125,13 +125,18 @@ class FloatingMascotService : Service() {
                             dirX = 4
                             mascotView.scaleX = 1f
                         }
-                        walkStep = (walkStep + 1) % 2
-                        mascotView.setImageResource(if (walkStep == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
+                        val walkFrames = intArrayOf(R.drawable.miku_walk1, R.drawable.miku_walk2, R.drawable.miku_walk3, R.drawable.miku_walk4)
+                        walkStep = (walkStep + 1) % 4
+                        mascotView.setImageResource(walkFrames[walkStep])
                         windowManager.updateViewLayout(mascotView, mascotParams)
                     } else {
-                        // Occasional blink in idle
                         val blink = tickCount % 16 == 0
-                        mascotView.setImageResource(if (blink) R.drawable.miku_blink else R.drawable.miku_idle)
+                        val breath = tickCount % 6 < 3
+                        mascotView.setImageResource(when {
+                            blink -> R.drawable.miku_blink
+                            breath -> R.drawable.miku_idle
+                            else -> R.drawable.miku_idle2
+                        })
                     }
                 }
             }
@@ -348,6 +353,44 @@ class FloatingMascotService : Service() {
         return ok
     }
 
+    private fun captureCleanScreenBase64(acc: AssistantAccessibilityService?): String? {
+        if (acc == null) return null
+        val latch = CountDownLatch(1)
+        handler.post {
+            mascotView.visibility = android.view.View.INVISIBLE
+            speechBubble?.visibility = android.view.View.INVISIBLE
+            panelView?.visibility = android.view.View.INVISIBLE
+            latch.countDown()
+        }
+        latch.await()
+        Thread.sleep(55)
+        val b64 = acc.captureScreenBase64()
+        handler.post {
+            mascotView.visibility = android.view.View.VISIBLE
+            speechBubble?.visibility = android.view.View.VISIBLE
+            panelView?.visibility = android.view.View.VISIBLE
+        }
+        return b64
+    }
+
+    private fun performUnblockedDrawStrokes(acc: AssistantAccessibilityService, strokes: List<List<Pair<Int, Int>>>): Boolean {
+        val latch = CountDownLatch(1)
+        handler.post {
+            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowManager.updateViewLayout(mascotView, mascotParams)
+            latch.countDown()
+        }
+        latch.await()
+        Thread.sleep(50)
+        val ok = acc.drawStrokes(strokes)
+        Thread.sleep(160)
+        handler.post {
+            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            windowManager.updateViewLayout(mascotView, mascotParams)
+        }
+        return ok
+    }
+
     private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean {
         val latch = CountDownLatch(1)
         handler.post {
@@ -494,6 +537,7 @@ class FloatingMascotService : Service() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
             }
             speechRecognizer?.startListening(intent)
         }
@@ -556,6 +600,11 @@ class FloatingMascotService : Service() {
                 windowManager.removeView(panelView)
                 panelView = null
                 startVoiceInput { spoken -> executeGoal(spoken) }
+            })
+            addView(makeBtn("📷 Посмотреть камерой", teal) {
+                windowManager.removeView(panelView)
+                panelView = null
+                executeCameraLook("Расскажи, что ты видишь передо мной?", false)
             })
             addView(makeBtn("📋 Буфер обмена", teal) {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -639,6 +688,26 @@ class FloatingMascotService : Service() {
         return approved.get()
     }
 
+    private fun executeCameraLook(question: String, useFront: Boolean) {
+        isThinking = true
+        mascotView.setImageResource(R.drawable.miku_think)
+        showUndertaleSpeech("Смотрю через камеру...")
+        thread {
+            val b64 = CameraEyeHelper.captureSingleFrameBase64(this, useFront)
+            val answer = if (b64 != null) {
+                AgentBrain.describeCameraView(prefs, question, b64)
+            } else {
+                "Дай мне разрешение на камеру в настройках, чтобы я могла посмотреть!"
+            }
+            showUndertaleSpeech(answer)
+            prefs.appendHistory("Мику", answer)
+            handler.postDelayed({
+                isThinking = false
+                if (!isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+            }, 1200)
+        }
+    }
+
     private fun executeGoal(goal: String) {
         prefs.appendHistory("Вы", goal)
         isThinking = true
@@ -659,7 +728,7 @@ class FloatingMascotService : Service() {
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
                     val screen = acc?.dumpScreenElements() ?: "[]"
-                    val screenB64 = acc?.captureScreenBase64()
+                    val screenB64 = captureCleanScreenBase64(acc)
                     val step = AgentBrain.decideNextStep(prefs, goal, screen, screenB64, sw, sh, stepHistory, clip)
 
                     if (step.reply.isNotBlank()) {
@@ -707,8 +776,20 @@ class FloatingMascotService : Service() {
                                 performUnblockedSwipe(acc, step.x, step.y, step.x2, step.y2)
                             } else false
                         }
+                        "camera_look", "camera_front" -> {
+                            val b64 = CameraEyeHelper.captureSingleFrameBase64(this, step.action == "camera_front")
+                            val ans = if (b64 != null) AgentBrain.describeCameraView(prefs, goal, b64)
+                                      else "Дай разрешение на камеру в настройках!"
+                            showUndertaleSpeech(ans)
+                            prefs.appendHistory("Мику", ans)
+                            break
+                        }
                         "draw" -> {
-                            if (step.points.size >= 2) {
+                            if (step.strokes.isNotEmpty()) {
+                                val first = step.strokes[0][0]
+                                walkToAndWait(first.first, first.second)
+                                performUnblockedDrawStrokes(acc, step.strokes)
+                            } else if (step.points.size >= 2) {
                                 walkToAndWait(step.points[0].first, step.points[0].second)
                                 performUnblockedDraw(acc, step.points)
                             } else false

@@ -55,6 +55,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getInt("type_speed_ms", 28)
         set(v) = prefs.edit().putInt("type_speed_ms", v).apply()
 
+    var voiceLoop: Boolean
+        get() = prefs.getBoolean("voice_loop", false)
+        set(v) = prefs.edit().putBoolean("voice_loop", v).apply()
+
     var ttsEnabled: Boolean
         get() = prefs.getBoolean("tts_enabled", false)
         set(v) = prefs.edit().putBoolean("tts_enabled", v).apply()

@@ -98,11 +98,11 @@ class AssistantAccessibilityService : AccessibilityService() {
                             val bmp = Bitmap.wrapHardwareBuffer(hwBuf, screenshot.colorSpace)
                             if (bmp != null) {
                                 val soft = bmp.copy(Bitmap.Config.ARGB_8888, false)
-                                val targetW = 360
+                                val targetW = 720
                                 val targetH = (soft.height * (targetW.toFloat() / soft.width)).toInt().coerceAtLeast(1)
                                 val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                                 val baos = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos)
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
                                 resultB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                                 scaled.recycle()
                                 soft.recycle()
@@ -214,6 +214,40 @@ class AssistantAccessibilityService : AccessibilityService() {
         val dur = (points.size * 75L).coerceIn(250L, 2200L)
         val stroke = GestureDescription.StrokeDescription(path, 0, dur)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun drawStrokes(strokes: List<List<Pair<Int, Int>>>): Boolean {
+        if (strokes.isEmpty()) return false
+        var anyOk = false
+        for (pts in strokes) {
+            if (pts.size < 2) continue
+            val path = Path().apply {
+                moveTo(pts[0].first.toFloat(), pts[0].second.toFloat())
+                for (i in 1 until pts.size - 1) {
+                    val mx = (pts[i].first + pts[i + 1].first) / 2f
+                    val my = (pts[i].second + pts[i + 1].second) / 2f
+                    quadTo(pts[i].first.toFloat(), pts[i].second.toFloat(), mx, my)
+                }
+                lineTo(pts.last().first.toFloat(), pts.last().second.toFloat())
+            }
+            val dur = (pts.size * 65L).coerceIn(220L, 1800L)
+            val latch = CountDownLatch(1)
+            val stroke = GestureDescription.StrokeDescription(path, 0, dur)
+            val dispatched = dispatchGesture(
+                GestureDescription.Builder().addStroke(stroke).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) { latch.countDown() }
+                    override fun onCancelled(gestureDescription: GestureDescription?) { latch.countDown() }
+                },
+                null
+            )
+            if (dispatched) {
+                anyOk = true
+                latch.await(dur + 400L, TimeUnit.MILLISECONDS)
+                Thread.sleep(60)
+            }
+        }
+        return anyOk
     }
 
     fun clickByText(query: String): Boolean {

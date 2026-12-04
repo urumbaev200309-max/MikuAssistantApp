@@ -19,6 +19,7 @@ data class AgentStep(
     val x2: Int = -1,
     val y2: Int = -1,
     val points: List<Pair<Int, Int>> = emptyList(),
+    val strokes: List<List<Pair<Int, Int>>> = emptyList(),
     val requiresConfirm: Boolean = false
 )
 
@@ -60,6 +61,21 @@ object AgentBrain {
         }
     }
 
+    fun describeCameraView(prefs: PrefsManager, userQuestion: String, cameraB64: String): String {
+        val key = prefs.apiKey.trim()
+        if (key.isBlank()) return "Укажи API-ключ в настройках!"
+        val prompt = """
+            ${prefs.personality}
+            Пользователь попросил посмотреть через камеру телефона. Запрос: "$userQuestion".
+            Опиши живо, точно и дружелюбно по-русски, что ты видишь на фото с камеры (2-3 предложения, без JSON).
+        """.trimIndent()
+        return try {
+            callModel(prefs, prompt, cameraB64, expectJson = false).trim().ifBlank { "Вижу что-то интересное, но чуть размыто!" }
+        } catch (_: Exception) {
+            "Ой, не смогла разглядеть снимок с камеры... Попробуй ещё раз!"
+        }
+    }
+
     fun decideNextStep(
         prefs: PrefsManager,
         userGoal: String,
@@ -79,13 +95,13 @@ object AgentBrain {
         val modeNote = when (prefs.workMode) {
             "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не нажимай кнопки без просьбы (ставь action=\"done\")."
             "companion" -> "Режим КОМПАНЬОН: просто поболтай с пользователем в reply, action=\"done\"."
-            else -> "Режим АГЕНТ: можешь управлять телефоном, играть, свайпать и рисовать."
+            else -> "Режим АГЕНТ: ты управляешь телефоном, играешь, рисуешь и выбираешь инструменты."
         }
 
         val systemPrompt = """
             ${prefs.personality}
             $modeNote
-            Разрешение экрана: ${screenW}x${screenH}.
+            Разрешение экрана телефона: ${screenW}x${screenH}. Координаты x от 0 до $screenW, y от 0 до $screenH.
             Предпочтения пользователя: "${prefs.userNotes}"
             Недавний диалог:
             $historyText
@@ -94,21 +110,18 @@ object AgentBrain {
             Буфер обмена: "${clipboardSnippet.take(160)}"
             Элементы интерфейса (JSON): $screenJson
 
-            ПРАВИЛА:
-            1. Сначала анализируй дерево Accessibility: текст/описание, bounds, clickable/editable. Скриншот — дополнительная визуальная проверка, а не повод угадывать кнопку.
-            2. Нажимай только на видимый, однозначно подходящий элемент. Не кликай по координате, если она перекрывает другой элемент или цель не уверена; запроси уточнение/верни done с честным объяснением.
-            3. Координаты действий задаются в реальных пикселях экрана 0..$screenW и 0..$screenH. Визуальный снимок может быть уменьшен до ширины 360 px — пересчитай пропорционально.
-            4. После каждого действия оцени следующий свежий экран и историю результатов. Если состояние не изменилось/действие не удалось, не повторяй тот же tap без причины: выбери альтернативный видимый путь, прокрутку или объясни тупик.
-            5. Для открытия приложения проверь, не находится ли оно уже на переднем плане; если да, не запускай его повторно.
-            6. Не делай предположений о невидимых кнопках. Для неоднозначных одноимённых элементов уточняй область/контекст.
-            7. Для перемещения фигур/свайпов используй "swipe" с "x","y" (откуда) и "x2","y2" (куда).
-            3. Для рисования в приложении рисования используй "draw" с массивом "points": [[x1,y1],[x2,y2],...].
-            4. Если в цели 2 и более задач (напр. "открой X и напиши Y"), НЕ ставь "done", пока не выполнишь ВСЕ части.
-            8. НИКОГДА не открывай и не нажимай на "Miku AI Помощник".
-            9. При отправке сообщений, публикации, удалении, покупке, оплате или важных действиях ставь "requires_confirm": true.
-            10. Не объявляй успех до проверки результата. Если цель достигнута — action="done" и кратко сообщи проверенный результат.
-            11. Ответь ТОЛЬКО валидным JSON-объектом:
-            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "points": [[300,600],[500,800]], "text": "текст", "reply": "живой ответ Мику", "requires_confirm": false}
+            ПРАВИЛА ТОЧНОГО УПРАВЛЕНИЯ И ЛОГИКИ:
+            1. Внимательно смотри на ПРИКРЕПЛЁННЫЙ СКРИНШОТ (720px). Оценивай расположение кнопок, палитры, кистей, фигур и холста по реальным пикселям, масштабируя их в диапазон x=[0..$screenW], y=[0..$screenH].
+            2. РИСОВАНИЕ: если просят нарисовать что-то:
+               - Сначала выбери нужный инструмент (кисть, цвет, толщину) через action="click" по его координатам на панели!
+               - Затем нарисуй аккуратный узнаваемый рисунок через action="draw" и массив "strokes": [[[x1,y1],[x2,y2],...], [[x3,y3],[x4,y4],...]] — каждый штрих отдельно (например: контур головы, левый глаз, правый глаз, улыбка, лучи/листья). Используй 6–12 точек на плавных кривых!
+            3. ШАХМАТЫ И ИГРЫ: определи свою сторону по скриншоту, продумай лучший ход, проверь что клетка не занята своей фигурой. Нажимай на фигуру ("click") или перетаскивай ("swipe" x,y -> x2,y2).
+            4. КАМЕРА: если пользователь просит "посмотри через камеру" / "что вокруг" — верни action="camera_look" (или "camera_front" для селфи-камеры).
+            5. Если в цели 2+ задачи (напр. "открой X и нарисуй Y"), НЕ ставь "done", пока ВСЕ части не выполнены.
+            6. НИКОГДА не нажимай и не открывай "Miku AI Помощник".
+            7. При отправке сообщений или важных действиях ставь "requires_confirm": true.
+            8. Ответь ТОЛЬКО валидным JSON-объектом:
+            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"camera_look"|"camera_front"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "strokes": [[[300,600],[450,700],[600,600]]], "text": "текст", "reply": "живой ответ Мику", "requires_confirm": false}
         """.trimIndent()
 
         var lastEx: Exception? = null
@@ -117,6 +130,7 @@ object AgentBrain {
                 val rawText = callModel(prefs, systemPrompt, screenB64, expectJson = true)
                 val clean = extractJsonObject(rawText)
                 val cmd = JSONObject(clean)
+
                 val pts = mutableListOf<Pair<Int, Int>>()
                 val pArr = cmd.optJSONArray("points")
                 if (pArr != null) {
@@ -127,6 +141,23 @@ object AgentBrain {
                         }
                     }
                 }
+
+                val strokesList = mutableListOf<List<Pair<Int, Int>>>()
+                val sArr = cmd.optJSONArray("strokes")
+                if (sArr != null) {
+                    for (sIdx in 0 until sArr.length()) {
+                        val singleStroke = sArr.optJSONArray(sIdx) ?: continue
+                        val strokePts = mutableListOf<Pair<Int, Int>>()
+                        for (i in 0 until singleStroke.length()) {
+                            val pair = singleStroke.optJSONArray(i)
+                            if (pair != null && pair.length() >= 2) {
+                                strokePts.add(pair.optInt(0) to pair.optInt(1))
+                            }
+                        }
+                        if (strokePts.size >= 2) strokesList.add(strokePts)
+                    }
+                }
+
                 return AgentStep(
                     action = cmd.optString("action", "done"),
                     target = cmd.optString("target", ""),
@@ -137,6 +168,7 @@ object AgentBrain {
                     x2 = cmd.optInt("x2", -1),
                     y2 = cmd.optInt("y2", -1),
                     points = pts,
+                    strokes = strokesList,
                     requiresConfirm = cmd.optBoolean("requires_confirm", false)
                 )
             } catch (e: Exception) {
@@ -150,7 +182,6 @@ object AgentBrain {
             }
         }
 
-        // Offline / friendly Miku fallback — never show raw HTTP/JSON errors!
         if (lastEx is UnknownHostException || lastEx is ConnectException) {
             tryOfflineCommand(userGoal)?.let { return it }
             return AgentStep("done", reply = "Упс, похоже, нет интернета! Но я всё равно могу открыть нужное приложение по команде «открой ...»!")
@@ -163,13 +194,14 @@ object AgentBrain {
         if (errMsg.contains("503") || errMsg.contains("429")) {
             return AgentStep("done", reply = "Серверы сейчас перегружены желающими! Давай попробуем ещё раз через пару секунд!")
         }
-        return AgentStep("done", reply = "Ой-ой, что-то пошло не по плану! Скажи мне ещё разок, что сделать?")
+        return AgentStep("done", reply = "Ой-ой, что-то не получилось распознать... Скажи мне ещё разок!")
     }
 
     private fun callModel(prefs: PrefsManager, prompt: String, screenB64: String?, expectJson: Boolean): String {
         val key = prefs.apiKey.trim()
         return when (prefs.provider) {
-            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "google/gemini-3.5-flash-lite" }, prompt, screenB64)
+            "groq" -> callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", key, prefs.modelName.ifBlank { "meta-llama/llama-4-scout-17b-16e-instruct" }, prompt, screenB64)
+            "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "openrouter/free" }, prompt, screenB64)
             "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, prompt, screenB64)
             else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, prompt, screenB64, expectJson)
         }

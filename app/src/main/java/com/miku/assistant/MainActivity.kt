@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
 
         // 1. API & Providers
         root.addView(header("1. Нейросеть и API"))
-        val providers = listOf("gemini" to "Gemini", "openrouter" to "OpenRouter", "openai" to "OpenAI-compatible")
+        val providers = listOf("gemini" to "Gemini", "groq" to "Groq (Быстрый)", "openrouter" to "OpenRouter", "openai" to "OpenAI-compatible")
         var pIdx = providers.indexOfFirst { it.first == pm.provider }.coerceAtLeast(0)
 
         val urlInput = styledInput("URL (для OpenAI-compatible)", pm.customUrl)
@@ -160,6 +160,12 @@ class MainActivity : AppCompatActivity() {
             isChecked = pm.beepEnabled
             setOnCheckedChangeListener { _, v -> pm.beepEnabled = v }
         }
+        val voiceLoopCheck = CheckBox(this).apply {
+            text = "Непрерывный голосовой диалог"
+            setTextColor(Color.WHITE)
+            isChecked = pm.voiceLoop
+            setOnCheckedChangeListener { _, v -> pm.voiceLoop = v }
+        }
         val ttsCheck = CheckBox(this).apply {
             text = "Озвучивать ответы голосом (TTS)"
             setTextColor(Color.WHITE)
@@ -169,6 +175,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(safeCheck)
         root.addView(beepCheck)
         root.addView(ttsCheck)
+        root.addView(voiceLoopCheck)
 
         val momentsCheck = CheckBox(this).apply {
             text = "Разрешить Мику иногда сохранять интересные скриншоты в Pictures/Miku Moments (по согласию)"
@@ -231,7 +238,14 @@ class MainActivity : AppCompatActivity() {
         root.addView(neonBtn("2. Специальные возможности (управление экраном)", teal) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
-        root.addView(neonBtn("3. Разрешить микрофон (для голосового режима)", teal) {
+        root.addView(neonBtn("3. Разрешить камеру (чтобы Мику видела мир)", teal) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 102)
+            } else {
+                Toast.makeText(this, "Камера уже разрешена", Toast.LENGTH_SHORT).show()
+            }
+        })
+        root.addView(neonBtn("4. Разрешить микрофон (для голосового режима)", teal) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
             } else {
