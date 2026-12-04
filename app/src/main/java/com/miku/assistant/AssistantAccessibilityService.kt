@@ -6,6 +6,9 @@ import android.content.ContentValues
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Point
 import android.graphics.Rect
@@ -27,6 +30,8 @@ class AssistantAccessibilityService : AccessibilityService() {
     companion object {
         var instance: AssistantAccessibilityService? = null
     }
+
+    private val lastElementCoords = mutableMapOf<Int, Point>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -81,6 +86,116 @@ class AssistantAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             collectNodes(node.getChild(i), arr, depth + 1)
         }
+    }
+
+
+    fun getCoordsById(id: Int): Point? = lastElementCoords[id]
+
+    fun captureAnnotatedScreenBase64(): Pair<String?, String> {
+        val root = getActiveAppRoot()
+        val boxes = mutableListOf<Triple<Int, Rect, String>>()
+        lastElementCoords.clear()
+        if (root != null) {
+            val rawNodes = JSONArray()
+            collectNodes(root, rawNodes, 0)
+            var nextId = 1
+            for (i in 0 until rawNodes.length()) {
+                val o = rawNodes.getJSONObject(i)
+                val cx = o.optInt("x", -1)
+                val cy = o.optInt("y", -1)
+                val isClick = o.optBoolean("click", false) || o.optBoolean("edit", false)
+                if (cx > 0 && cy > 0 && (isClick || nextId <= 45)) {
+                    val id = nextId++
+                    lastElementCoords[id] = Point(cx, cy)
+                    val label = o.optString("text", o.optString("desc", o.optString("id", ""))).take(28)
+                    val r = Rect(cx - 28, cy - 18, cx + 28, cy + 18)
+                    boxes.add(Triple(id, r, label))
+                    if (nextId > 45) break
+                }
+            }
+        }
+        val elementsSummary = boxes.joinToString("; ") { (id, r, lbl) ->
+            "#$id[$lbl]@(${r.centerX()},${r.centerY()})"
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to elementsSummary
+
+        var resultB64: String? = null
+        val latch = CountDownLatch(1)
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hwBuf = screenshot.hardwareBuffer
+                            val bmp = Bitmap.wrapHardwareBuffer(hwBuf, screenshot.colorSpace)
+                            if (bmp != null) {
+                                val soft = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                                val sw = soft.width.toFloat()
+                                val sh = soft.height.toFloat()
+                                val targetW = 960
+                                val targetH = (sh * (targetW / sw)).toInt().coerceAtLeast(1)
+                                val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                                val canvas = Canvas(scaled)
+                                val sx = targetW / sw
+                                val sy = targetH / sh
+
+                                val gridPaint = Paint().apply {
+                                    color = Color.argb(95, 0, 229, 204)
+                                    strokeWidth = 1.5f
+                                    textSize = 18f
+                                }
+                                for (step in 1..3) {
+                                    val gx = (targetW * step / 4f)
+                                    val gy = (targetH * step / 4f)
+                                    canvas.drawLine(gx, 0f, gx, targetH.toFloat(), gridPaint)
+                                    canvas.drawLine(0f, gy, targetW.toFloat(), gy, gridPaint)
+                                    canvas.drawText("x=${(sw * step / 4).toInt()}", gx + 4f, 22f, gridPaint)
+                                    canvas.drawText("y=${(sh * step / 4).toInt()}", 6f, gy - 4f, gridPaint)
+                                }
+
+                                val boxPaint = Paint().apply {
+                                    color = Color.argb(200, 255, 77, 141)
+                                    style = Paint.Style.STROKE
+                                    strokeWidth = 2.5f
+                                }
+                                val tagBg = Paint().apply {
+                                    color = Color.argb(215, 11, 45, 50)
+                                    style = Paint.Style.FILL
+                                }
+                                val tagTxt = Paint().apply {
+                                    color = Color.WHITE
+                                    textSize = 17f
+                                    isFakeBoldText = true
+                                }
+                                for ((id, rect, _) in boxes) {
+                                    val rx = rect.centerX() * sx
+                                    val ry = rect.centerY() * sy
+                                    canvas.drawRect(rx - 22f, ry - 14f, rx + 22f, ry + 14f, boxPaint)
+                                    canvas.drawRect(rx - 22f, ry - 30f, rx + 14f, ry - 14f, tagBg)
+                                    canvas.drawText("#$id", rx - 20f, ry - 17f, tagTxt)
+                                }
+
+                                val baos = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                                resultB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                scaled.recycle()
+                                soft.recycle()
+                                bmp.recycle()
+                            }
+                            hwBuf.close()
+                        } catch (_: Exception) {
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                    override fun onFailure(errorCode: Int) { latch.countDown() }
+                }
+            )
+            latch.await(1800, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {}
+        return resultB64 to elementsSummary
     }
 
     fun captureScreenBase64(): String? {

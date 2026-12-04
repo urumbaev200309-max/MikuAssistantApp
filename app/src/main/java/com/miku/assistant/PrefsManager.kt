@@ -27,6 +27,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("personality", "Ты — дружелюбная, живая и остроумная пиксельная Хацунэ Мику, помощник на Android.") ?: ""
         set(v) = prefs.edit().putString("personality", v).apply()
 
+    var quickNotes: String
+        get() = prefs.getString("quick_notes", "") ?: ""
+        set(v) = prefs.edit().putString("quick_notes", v).apply()
+
     var userNotes: String
         get() = prefs.getString("user_notes", "") ?: ""
         set(v) = prefs.edit().putString("user_notes", v).apply()

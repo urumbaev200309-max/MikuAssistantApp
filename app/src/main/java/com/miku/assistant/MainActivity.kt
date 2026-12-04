@@ -34,12 +34,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val pm = PrefsManager(this)
 
-        val bgDark = Color.parseColor("#071318")
-        val cardFill = Color.parseColor("#CC0D2229")
+        val cardFill = Color.parseColor("#D90C3035")
         val teal = Color.parseColor("#00E5CC")
         val pink = Color.parseColor("#FF4D8D")
 
-        val scroll = ScrollView(this).apply { setBackgroundColor(bgDark) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundResource(R.drawable.panel_bg_miku)
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 48, 40, 64)
@@ -47,7 +48,7 @@ class MainActivity : AppCompatActivity() {
 
         fun header(txt: String): TextView = TextView(this).apply {
             text = txt
-            setTextColor(teal)
+            setTextColor(Color.parseColor("#07363B"))
             textSize = 15f
             setPadding(0, 24, 0, 8)
         }
@@ -77,13 +78,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Miku Assistant 2.0"
+            text = "Miku Assistant 3.5"
             setTextColor(Color.WHITE)
             textSize = 24f
         }
         val subtitle = TextView(this).apply {
-            text = "Бирюзово-розовый ИИ-компаньон и агент"
-            setTextColor(pink)
+            text = "Чиби-компаньон, зрение и сканер телефона"
+            setTextColor(Color.parseColor("#0B3B40"))
             textSize = 13f
             setPadding(0, 4, 0, 16)
         }
@@ -190,7 +191,7 @@ class MainActivity : AppCompatActivity() {
 
         val volLabel = TextView(this).apply {
             text = "Громкость писка: ${pm.beepVolume}%"
-            setTextColor(Color.LTGRAY)
+            setTextColor(Color.parseColor("#0D4A50"))
         }
         val volBar = SeekBar(this).apply {
             max = 100
@@ -206,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         }
         val spdLabel = TextView(this).apply {
             text = "Задержка печати: ${pm.typeSpeedMs} мс/буква"
-            setTextColor(Color.LTGRAY)
+            setTextColor(Color.parseColor("#0D4A50"))
         }
         val spdBar = SeekBar(this).apply {
             max = 80

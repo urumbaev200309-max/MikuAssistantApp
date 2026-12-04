@@ -68,7 +68,10 @@ class FloatingMascotService : Service() {
 
     private val teal = Color.parseColor("#00E5CC")
     private val pink = Color.parseColor("#FF4D8D")
-    private val panelBg = Color.parseColor("#E60B1D24")
+    private val panelBg = Color.parseColor("#EB0B2D32")
+    private val lastWarnTimes = mutableMapOf<String, Long>()
+    private var torchOn = false
+    private var timerEndMs = 0L
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -87,12 +90,21 @@ class FloatingMascotService : Service() {
         }
     }
 
-    private fun neonBg(strokeColor: Int = teal, radius: Float = 28f): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(panelBg)
+    private fun neonBg(strokeColor: Int = teal, radius: Float = 28f): android.graphics.drawable.Drawable {
+        val grad = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#EB0B3B3E"), Color.parseColor("#EB135B60"))
+        ).apply {
             setStroke(3, strokeColor)
             cornerRadius = radius
         }
+        return try {
+            val art = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.panel_bg_miku)?.mutate()
+            if (art != null) {
+                art.alpha = 52
+                android.graphics.drawable.LayerDrawable(arrayOf(grad, art))
+            } else grad
+        } catch (_: Exception) { grad }
     }
 
     private val walkRunnable = object : Runnable {
@@ -116,7 +128,7 @@ class FloatingMascotService : Service() {
                     val shouldWalk = pMode != "eco" && !lowBattery
                     if (shouldWalk && tickCount % 16 != 0) {
                         val screenW = resources.displayMetrics.widthPixels
-                        val size = if (isMini) 88 else 140
+                        val size = if (isMini) 108 else 176
                         mascotParams.x += dirX
                         if (mascotParams.x > screenW - size) {
                             dirX = -4
@@ -140,6 +152,35 @@ class FloatingMascotService : Service() {
                     }
                 }
             }
+            if (!isSleeping && !isThinking && InternalAudioService.isListening) {
+                val lvl = InternalAudioService.currentLevel
+                if (lvl > 0.14f) {
+                    val bounce = 1f + (lvl * 0.18f)
+                    mascotView.scaleX = (if (dirX < 0) -1f else 1f) * bounce
+                    mascotView.scaleY = bounce
+                    mascotView.setImageResource(if (tickCount % 2 == 0) R.drawable.miku_dance1 else R.drawable.miku_dance2)
+                } else {
+                    mascotView.scaleX = if (dirX < 0) -1f else 1f
+                    mascotView.scaleY = 1f
+                }
+            }
+            if (timerEndMs > 0L && now >= timerEndMs) {
+                timerEndMs = 0L
+                mascotView.setImageResource(R.drawable.miku_happy)
+                showUndertaleSpeech("⏰ Время вышло! Отличная работа!")
+            }
+            if (!isSleeping && !isThinking && panelView == null && speechBubble == null && tickCount % 160 == 0) {
+                val health = PhoneMonitor.scan(this@FloatingMascotService)
+                val warn = PhoneMonitor.checkWarning(health)
+                if (warn != null) {
+                    val lastT = lastWarnTimes[warn.first] ?: 0L
+                    if (now - lastT > 300000L) {
+                        lastWarnTimes[warn.first] = now
+                        mascotView.setImageResource(R.drawable.miku_surprised)
+                        showUndertaleSpeech(warn.second)
+                    }
+                }
+            }
             if (!isSleeping && !isThinking && panelView == null && speechBubble == null && tickCount % 90 == 0 && prefs.workMode != "companion") {
                 val acc = AssistantAccessibilityService.instance
                 if (acc != null) {
@@ -153,7 +194,8 @@ class FloatingMascotService : Service() {
                         if (now - lastCuriosityTime > 45000L && Math.random() < 0.4 && snap.length > 10) {
                             lastCuriosityTime = now
                             thread {
-                                val b64 = acc.captureScreenBase64()
+                                val res = acc.captureAnnotatedScreenBase64()
+        val b64 = res.first
                                 val q = AgentBrain.askCuriosity(prefs, snap, b64)
                                 if (!q.isNullOrBlank() && !isThinking && panelView == null) {
                                     showUndertaleSpeech(q)
@@ -187,8 +229,8 @@ class FloatingMascotService : Service() {
         }
 
         mascotParams = WindowManager.LayoutParams(
-            140,
-            140,
+            176,
+            176,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -286,7 +328,7 @@ class FloatingMascotService : Service() {
     private fun walkToAndWait(targetX: Int, targetY: Int) {
         if (targetX <= 0 || targetY <= 0) return
         val latch = CountDownLatch(1)
-        val size = if (isMini) 88 else 140
+        val size = if (isMini) 108 else 176
         val destX = (targetX - size / 2).coerceAtLeast(0)
         val destY = (targetY - size / 2).coerceAtLeast(0)
         val startX = mascotParams.x
@@ -411,7 +453,7 @@ class FloatingMascotService : Service() {
 
     private fun toggleMiniMode() {
         isMini = !isMini
-        val sz = if (isMini) 88 else 140
+        val sz = if (isMini) 108 else 176
         mascotParams.width = sz
         mascotParams.height = sz
         windowManager.updateViewLayout(mascotView, mascotParams)
@@ -601,6 +643,57 @@ class FloatingMascotService : Service() {
                 panelView = null
                 startVoiceInput { spoken -> executeGoal(spoken) }
             })
+            addView(makeBtn("🔦 Фонарик", teal) {
+                windowManager.removeView(panelView)
+                panelView = null
+                try {
+                    val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                    val id = cm.cameraIdList.firstOrNull()
+                    if (id != null) {
+                        torchOn = !torchOn
+                        cm.setTorchMode(id, torchOn)
+                        showUndertaleSpeech(if (torchOn) "🔦 Фонарик включён!" else "Фонарик выключен.")
+                    }
+                } catch (_: Exception) {
+                    showUndertaleSpeech("Не удалось переключить фонарик.")
+                }
+            })
+            addView(makeBtn("⏱ Таймер 25 мин", pink) {
+                windowManager.removeView(panelView)
+                panelView = null
+                timerEndMs = System.currentTimeMillis() + 25 * 60 * 1000L
+                showUndertaleSpeech("⏱ Запустила таймер фокуса на 25 минут!")
+            })
+            addView(makeBtn("📝 Быстрая заметка", teal) {
+                val note = input.text.toString().trim()
+                if (note.isNotEmpty()) {
+                    prefs.quickNotes = (prefs.quickNotes + "\n• " + note).trim()
+                    windowManager.removeView(panelView)
+                    panelView = null
+                    showUndertaleSpeech("Записала заметку!\n" + prefs.quickNotes)
+                } else {
+                    showUndertaleSpeech(if (prefs.quickNotes.isBlank()) "Заметок пока нет. Напиши текст в поле и нажми эту кнопку!" else "Твои заметки:\n" + prefs.quickNotes)
+                }
+            })
+            addView(makeBtn("🩺 Скан телефона", teal) {
+                windowManager.removeView(panelView)
+                panelView = null
+                val report = PhoneMonitor.formatReport(PhoneMonitor.scan(this))
+                showUndertaleSpeech(report)
+            })
+            addView(makeBtn(if (InternalAudioService.isListening) "🎧 Выкл. звук телефона" else "🎧 Слушать звук телефона", pink) {
+                windowManager.removeView(panelView)
+                panelView = null
+                if (InternalAudioService.isListening) {
+                    stopService(Intent(this, InternalAudioService::class.java))
+                    showUndertaleSpeech("Перестала слушать звук внутри телефона.")
+                } else {
+                    val i = Intent(this, AudioCaptureActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(i)
+                }
+            })
             addView(makeBtn("📷 Посмотреть камерой", teal) {
                 windowManager.removeView(panelView)
                 panelView = null
@@ -761,8 +854,24 @@ class FloatingMascotService : Service() {
                                 true
                             } else acc.openAppByName(step.target)
                         }
+                        "scan_phone" -> {
+                            showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(this)))
+                            true
+                        }
+                        "torch_on", "torch_off" -> {
+                            try {
+                                val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                                val id = cm.cameraIdList.firstOrNull()
+                                if (id != null) {
+                                    torchOn = step.action == "torch_on"
+                                    cm.setTorchMode(id, torchOn)
+                                }
+                                true
+                            } catch (_: Exception) { false }
+                        }
                         "click" -> {
-                            val pt = if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findCoordsByText(step.target)
+                            val pt = (if (step.elementId > 0) acc.getCoordsById(step.elementId) else null)
+                                ?: (if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findCoordsByText(step.target))
                             if (pt != null) {
                                 walkToAndWait(pt.x, pt.y)
                                 performUnblockedTap(acc, pt.x, pt.y) || acc.clickByText(step.target)

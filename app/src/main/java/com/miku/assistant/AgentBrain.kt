@@ -11,6 +11,7 @@ import java.net.UnknownHostException
 
 data class AgentStep(
     val action: String,
+    val elementId: Int = -1,
     val target: String = "",
     val text: String = "",
     val reply: String = "",
@@ -41,6 +42,9 @@ object AgentBrain {
             q == "домой" || q == "на главный" -> AgentStep("home", reply = "Перехожу на главный экран!")
             q.contains("вниз") || q.contains("листай") -> AgentStep("scroll_down", reply = "Листаю вниз!")
             q.contains("вверх") -> AgentStep("scroll_up", reply = "Листаю вверх!")
+            q.contains("включи фонарик") -> AgentStep("torch_on", reply = "Включаю фонарик!")
+            q.contains("выключи фонарик") -> AgentStep("torch_off", reply = "Выключаю фонарик!")
+            q.contains("скан") -> AgentStep("scan_phone", reply = "Сканирую телефон!")
             else -> null
         }
     }
@@ -111,7 +115,7 @@ object AgentBrain {
             Элементы интерфейса (JSON): $screenJson
 
             ПРАВИЛА ТОЧНОГО УПРАВЛЕНИЯ И ЛОГИКИ:
-            1. Внимательно смотри на ПРИКРЕПЛЁННЫЙ СКРИНШОТ (720px). Оценивай расположение кнопок, палитры, кистей, фигур и холста по реальным пикселям, масштабируя их в диапазон x=[0..$screenW], y=[0..$screenH].
+            1. На 960px скриншоте нарисована бирюзовая координатная сетка (x=..., y=...) и розовые рамки #1, #2... вокруг кнопок! Если нужная кнопка помечена номером, можешь указать "element_id": номер (и x,y). Для рисования/игр считывай точные координаты прямо по сетке!
             2. РИСОВАНИЕ: если просят нарисовать что-то:
                - Сначала выбери нужный инструмент (кисть, цвет, толщину) через action="click" по его координатам на панели!
                - Затем нарисуй аккуратный узнаваемый рисунок через action="draw" и массив "strokes": [[[x1,y1],[x2,y2],...], [[x3,y3],[x4,y4],...]] — каждый штрих отдельно (например: контур головы, левый глаз, правый глаз, улыбка, лучи/листья). Используй 6–12 точек на плавных кривых!
@@ -121,7 +125,7 @@ object AgentBrain {
             6. НИКОГДА не нажимай и не открывай "Miku AI Помощник".
             7. При отправке сообщений или важных действиях ставь "requires_confirm": true.
             8. Ответь ТОЛЬКО валидным JSON-объектом:
-            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"camera_look"|"camera_front"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "strokes": [[[300,600],[450,700],[600,600]]], "text": "текст", "reply": "живой ответ Мику", "requires_confirm": false}
+            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"camera_look"|"camera_front"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "strokes": [[[300,600],[450,700],[600,600]]], "text": "текст", "reply": "живой ответ Мику", "element_id": -1, "requires_confirm": false}
         """.trimIndent()
 
         var lastEx: Exception? = null
@@ -160,6 +164,7 @@ object AgentBrain {
 
                 return AgentStep(
                     action = cmd.optString("action", "done"),
+                    elementId = cmd.optInt("element_id", -1),
                     target = cmd.optString("target", ""),
                     text = cmd.optString("text", ""),
                     reply = cmd.optString("reply", "Готово!"),
