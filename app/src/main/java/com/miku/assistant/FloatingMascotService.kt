@@ -508,7 +508,8 @@ class FloatingMascotService : Service() {
         }
 
         val statusText = TextView(this).apply {
-            text = "初音ミク  •  MIKU OS\n${prefs.workMode.uppercase()} MODE  /  ONLINE"
+            text = "初音ミク  •  MIKU OS
+${prefs.workMode.uppercase()} MODE  /  ONLINE"
             setTextColor(teal)
             textSize = 15f
             setPadding(4, 0, 4, 14)
@@ -743,6 +744,7 @@ class FloatingMascotService : Service() {
                     if (repeatedFailure >= 2) {
                         showUndertaleSpeech("Два раза не получилось. Останавливаюсь, чтобы не зациклиться.")
                         break
+                    }
                 }
             } catch (_: Exception) {
                 showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
