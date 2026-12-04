@@ -170,6 +170,17 @@ class MainActivity : AppCompatActivity() {
         root.addView(beepCheck)
         root.addView(ttsCheck)
 
+        val momentsCheck = CheckBox(this).apply {
+            text = "Разрешить Мику иногда сохранять интересные скриншоты в Pictures/Miku Moments (по согласию)"
+            setTextColor(Color.WHITE)
+            isChecked = pm.saveMikuMoments
+            setOnCheckedChangeListener { _, enabled ->
+                pm.saveMikuMoments = enabled
+                Toast.makeText(this@MainActivity, if (enabled) "Сохранение моментов включено" else "Сохранение отключено", Toast.LENGTH_SHORT).show()
+            }
+        }
+        root.addView(momentsCheck)
+
         val volLabel = TextView(this).apply {
             text = "Громкость писка: ${pm.beepVolume}%"
             setTextColor(Color.LTGRAY)

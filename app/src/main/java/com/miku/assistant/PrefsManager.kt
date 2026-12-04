@@ -59,6 +59,11 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("tts_enabled", false)
         set(v) = prefs.edit().putBoolean("tts_enabled", v).apply()
 
+    // Opt-in only: snapshots are never persisted unless the user enables this setting.
+    var saveMikuMoments: Boolean
+        get() = prefs.getBoolean("save_miku_moments", false)
+        set(v) = prefs.edit().putBoolean("save_miku_moments", v).apply()
+
     fun getHistory(): List<Pair<String, String>> {
         val raw = prefs.getString("chat_history", "[]") ?: "[]"
         val arr = JSONArray(raw)

@@ -152,6 +152,7 @@ class FloatingMascotService : Service() {
                                 val q = AgentBrain.askCuriosity(prefs, snap, b64)
                                 if (!q.isNullOrBlank() && !isThinking && panelView == null) {
                                     showUndertaleSpeech(q)
+                                    if (prefs.saveMikuMoments) acc.saveCurrentScreenshotToGallery("Miku moment")
                                 }
                             }
                         }
@@ -507,15 +508,20 @@ class FloatingMascotService : Service() {
         }
 
         val statusText = TextView(this).apply {
-            text = "Miku 2.0 [${prefs.workMode.uppercase()}]"
+            text = "初音ミク  •  MIKU OS
+${prefs.workMode.uppercase()} MODE  /  ONLINE"
             setTextColor(teal)
-            textSize = 14f
+            textSize = 15f
+            setPadding(4, 0, 4, 14)
         }
 
         val input = EditText(this).apply {
-            hint = "Напиши команду или вопрос..."
+            hint = "Напиши команду или вопрос…"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
+            setHintTextColor(Color.parseColor("#A8C5CC"))
+            textSize = 16f
+            setPadding(20, 18, 20, 18)
+            background = neonBg(Color.parseColor("#507EDED5"), 18f)
         }
 
         fun makeBtn(label: String, border: Int, action: () -> Unit): Button {
@@ -679,8 +685,14 @@ class FloatingMascotService : Service() {
                         }
                     }
 
+                    val foregroundBefore = acc.foregroundPackageName()
                     val ok = when (step.action) {
-                        "open_app" -> acc.openAppByName(step.target)
+                        "open_app" -> {
+                            if (acc.isAppForeground(step.target)) {
+                                stepHistory.add("open_app(${step.target}) -> already foreground; skipped relaunch")
+                                true
+                            } else acc.openAppByName(step.target)
+                        }
                         "click" -> {
                             val pt = if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else acc.findCoordsByText(step.target)
                             if (pt != null) {
@@ -717,8 +729,21 @@ class FloatingMascotService : Service() {
                         "home" -> acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                         else -> false
                     }
-                    stepHistory.add("${step.action}(${step.target}) -> $ok")
-                    Thread.sleep(if (step.action == "open_app") 1500 else 420)
+                    Thread.sleep(if (step.action == "open_app") 1100 else 500)
+                    val screenAfter = acc.dumpScreenElements()
+                    val foregroundAfter = acc.foregroundPackageName()
+                    val stateChanged = screenAfter != screen || foregroundAfter != foregroundBefore
+                    stepHistory.add("${step.action}(${step.target}) -> executed=$ok; stateChanged=$stateChanged; foreground=$foregroundAfter; after=${screenAfter.take(700)}")
+                    if (!ok) {
+                        showUndertaleSpeech("Не получилось выполнить этот шаг. Перепроверяю экран и ищу другой путь…")
+                    } else if (!stateChanged && step.action in listOf("click", "open_app", "type", "scroll_down", "scroll_up")) {
+                        showUndertaleSpeech("Экран не изменился — проверю, не промахнулась ли я.")
+                    }
+                    // A repeated identical failed action is a loop, not progress.
+                    val repeatedFailure = stepHistory.takeLast(3).count { it.contains("executed=false") && it.substringBefore(" ->") == stepHistory.last().substringBefore(" ->") }
+                    if (repeatedFailure >= 2) {
+                        showUndertaleSpeech("Два раза не получилось. Останавливаюсь, чтобы не зациклиться.")
+                        break
                 }
             } catch (_: Exception) {
                 showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")

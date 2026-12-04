@@ -1,6 +1,8 @@
 package com.miku.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.provider.MediaStore
+import android.content.ContentValues
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
@@ -124,6 +126,44 @@ class AssistantAccessibilityService : AccessibilityService() {
         return resultB64
     }
 
+
+    /** Saves a user-opted-in snapshot to Pictures/Miku Moments. Android's system capture callback
+     * is used; this does not start a recording or silently capture video. */
+    fun saveCurrentScreenshotToGallery(title: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        var saved = false
+        val latch = CountDownLatch(1)
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    try {
+                        val hw = screenshot.hardwareBuffer
+                        val wrapped = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace)
+                        val bitmap = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                        if (bitmap != null) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, "Miku_${System.currentTimeMillis()}.jpg")
+                                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Miku Moments")
+                                put(MediaStore.Images.Media.TITLE, title)
+                            }
+                            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            if (uri != null) contentResolver.openOutputStream(uri)?.use { out ->
+                                saved = bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                            }
+                            bitmap.recycle()
+                            wrapped.recycle()
+                        }
+                        hw.close()
+                    } catch (_: Exception) { saved = false } finally { latch.countDown() }
+                }
+                override fun onFailure(errorCode: Int) { latch.countDown() }
+            })
+            latch.await(1800, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) { return false }
+        return saved
+    }
+
     fun findCoordsByText(query: String): Point? {
         val q = query.lowercase().trim()
         if (q.isEmpty()) return null
@@ -220,36 +260,66 @@ class AssistantAccessibilityService : AccessibilityService() {
         )
     }
 
+    fun foregroundPackageName(): String =
+        rootInActiveWindow?.packageName?.toString().orEmpty()
+
+    fun isAppForeground(appName: String): Boolean {
+        val q = appName.trim().lowercase()
+        if (q.isBlank()) return false
+        val current = foregroundPackageName().lowercase()
+        if (current.isBlank()) return false
+        if (current.contains(q) || q.contains(current.substringAfterLast('.'))) return true
+        val pm = packageManager
+        val launchers = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        return launchers.any { info ->
+            val pkg = info.activityInfo.packageName
+            val label = info.loadLabel(pm).toString().lowercase()
+            (label == q || label.contains(q) || q.contains(label)) && pkg == current
+        }
+    }
+
     fun openAppByName(appName: String): Boolean {
         val q = appName.lowercase().trim()
         if (q.isEmpty()) return false
         val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
+        val intent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val apps = pm.queryIntentActivities(intent, 0)
-        val match = apps.firstOrNull {
-            it.loadLabel(pm).toString().lowercase().contains(q)
-        } ?: return false
+        val match = apps.firstOrNull { it.loadLabel(pm).toString().lowercase() == q }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(q) }
+            ?: apps.firstOrNull { q.contains(it.loadLabel(pm).toString().lowercase()) && it.loadLabel(pm).toString().isNotBlank() }
+            ?: return false
 
+        // Idempotency: never relaunch/restart the app if it is already foreground.
+        if (foregroundPackageName() == match.activityInfo.packageName) return true
         val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return false
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         startActivity(launch)
         return true
     }
 
     private fun findNodeByTextOrId(node: AccessibilityNodeInfo?, q: String): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val t = node.text?.toString()?.lowercase().orEmpty()
-        val d = node.contentDescription?.toString()?.lowercase().orEmpty()
-        val id = node.viewIdResourceName?.substringAfterLast("/")?.lowercase().orEmpty()
-        if ((t.contains(q) || d.contains(q) || id.contains(q)) && (t.isNotEmpty() || d.isNotEmpty() || id.isNotEmpty())) {
-            return node
+        if (node == null || q.isBlank()) return null
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 18) return
+            val text = n.text?.toString()?.trim()?.lowercase().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val id = n.viewIdResourceName?.substringAfterLast("/")?.lowercase().orEmpty()
+            val matches = listOf(text, desc, id).filter { it.isNotBlank() && (it == q || it.contains(q) || q.contains(it)) }
+            if (matches.isNotEmpty()) {
+                val exact = matches.any { it == q }
+                val visible = n.isVisibleToUser
+                val rect = Rect(); n.getBoundsInScreen(rect)
+                val labelQuality = if (text.isNotBlank() || desc.isNotBlank()) 18 else 4
+                val score = (if (exact) 100 else 45) + (if (n.isClickable) 35 else 0) +
+                    (if (n.isEnabled) 12 else 0) + (if (visible) 20 else -50) + labelQuality +
+                    (if (rect.width() > 0 && rect.height() > 0) 8 else -20) - depth
+                candidates.add(score to n)
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        for (i in 0 until node.childCount) {
-            findNodeByTextOrId(node.getChild(i), q)?.let { return it }
-        }
-        return null
+        walk(node, 0)
+        return candidates.maxByOrNull { it.first }?.second
     }
 
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
