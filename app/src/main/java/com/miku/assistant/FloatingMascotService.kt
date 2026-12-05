@@ -42,6 +42,10 @@ class FloatingMascotService : Service() {
     private lateinit var mascotParams: WindowManager.LayoutParams
     private lateinit var prefs: PrefsManager
     private lateinit var speaker: UndertaleSpeaker
+    private lateinit var miku: MikuAnimator
+    private val basePx by lazy { (84 * resources.displayMetrics.density).toInt() }
+    private val miniPx by lazy { (52 * resources.displayMetrics.density).toInt() }
+    private fun curSize() = if (isMini) miniPx else basePx
 
     private var panelView: LinearLayout? = null
     private var speechBubble: LinearLayout? = null
@@ -61,6 +65,18 @@ class FloatingMascotService : Service() {
     private var lastTapTime = 0L
     private var lastScreenHash = 0
     private var lastCuriosityTime = 0L
+    private var walking = false
+    private var walkUntil = 0L
+    private var nextBehaviorAt = 0L
+    private var nextBlinkAt = 0L
+    private var speaking = false
+    private var dragMoved = false
+    private var agentMoving = false
+    private var dancing = false
+    private var funAnim: String? = null
+    private var funUntil = 0L
+    private var xf = 80f
+    private var lastRawX = 0f
 
     private val cancelFlag = AtomicBoolean(false)
     private val stopTypingFlag = AtomicBoolean(false)
@@ -76,15 +92,15 @@ class FloatingMascotService : Service() {
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    isSleeping = true
-                    mascotView.setImageResource(R.drawable.miku_sleep)
-                }
+                Intent.ACTION_SCREEN_OFF -> goSleep()
+                Intent.ACTION_SCREEN_ON -> wakeUp()
+                Intent.ACTION_POWER_CONNECTED -> playFun("sparkle", 3500)
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
                     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                     isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
                     lowBattery = level <= 20 && !isCharging
+                    updateAnim()
                 }
             }
         }
@@ -100,95 +116,148 @@ class FloatingMascotService : Service() {
         }
     }
 
+    // ---------- анимационная логика ----------
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post(block)
+    }
+
+    private fun baseAnimId(now: Long = System.currentTimeMillis()): String = when {
+        isDragging && dragMoved -> "held"
+        isSleeping -> "sleep"
+        isThinking -> "think"
+        speaking -> "talk"
+        dancing -> if (InternalAudioService.currentLevel > 0.5f) "dance_fast" else "dance"
+        funAnim != null && now < funUntil -> funAnim!!
+        walking -> "walk"
+        lowBattery -> "sad"
+        else -> "idle"
+    }
+
+    fun updateAnim() = onMain {
+        if (!::miku.isInitialized || agentMoving) return@onMain
+        miku.play(baseAnimId())
+    }
+
+    private fun playFun(id: String, ms: Long) = onMain {
+        if (Registry_isLoop(id)) { funAnim = id; funUntil = System.currentTimeMillis() + ms; miku.play(id, true) }
+        else miku.react(id) { updateAnim() }
+    }
+
+    private fun Registry_isLoop(id: String) = MikuAnimator.Registry.isLoop(id)
+
+    private fun goSleep() = onMain {
+        isSleeping = true; walking = false; funAnim = null
+        miku.minFrameMs = 100L
+        miku.play("sleep", true)
+    }
+
+    private fun wakeUp() = onMain {
+        if (!isSleeping) return@onMain
+        isSleeping = false
+        lastInteractTime = System.currentTimeMillis()
+        miku.play("idle", true)
+        miku.react("yawn") { miku.react("wave") { updateAnim() } }
+    }
+
+    private fun reactToText(t: String) {
+        val l = t.lowercase()
+        when {
+            "⏰" in t || "готово" in l || "ура" in l || "отлично" in l -> playFun("cheer", 2500)
+            "спасибо" in l || "люблю" in l || "❤" in t -> playFun("love", 2500)
+            "ой" in l || "не получилось" in l || "не удалось" in l || "ошиб" in l -> playFun("sad", 2500)
+            "😂" in t || "хаха" in l -> playFun("laugh", 2200)
+        }
+    }
+
+    private val animTick: (Float) -> Unit = { dt ->
+        if (!isDragging) miku.extraRot *= 0.85f
+        if (walking && !isSleeping && !isThinking && !agentMoving && !isDragging && panelView == null) {
+            val d = resources.displayMetrics.density
+            val speed = (if (prefs.powerMode == "live") 62f else 46f) * d
+            xf += miku.facing * speed * dt
+            val maxX = (resources.displayMetrics.widthPixels - curSize()).toFloat()
+            if (xf > maxX) { xf = maxX; miku.facing = -1 } else if (xf < 8f) { xf = 8f; miku.facing = 1 }
+            mascotParams.x = xf.toInt()
+            try { windowManager.updateViewLayout(mascotView, mascotParams) } catch (_: Exception) {}
+        }
+    }
+
     private val walkRunnable = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
             val pMode = prefs.powerMode
-            val delay = when {
-                isSleeping -> 900L
-                lowBattery || pMode == "eco" -> 420L
-                isCharging || pMode == "live" -> 140L
-                else -> 210L
+            miku.minFrameMs = when {
+                isSleeping -> 100L
+                lowBattery || pMode == "eco" -> 66L
+                isCharging || pMode == "live" -> 16L
+                else -> 33L
             }
-
-            if (!isDragging && !isThinking && panelView == null) {
-                if (!isSleeping && now - lastInteractTime > 25000L) {
-                    isSleeping = true
-                    mascotView.setImageResource(R.drawable.miku_sleep)
-                }
-                if (!isSleeping) {
-                    tickCount += 1
-                    val shouldWalk = pMode != "eco" && !lowBattery
-                    if (shouldWalk && tickCount % 16 != 0) {
-                        val screenW = resources.displayMetrics.widthPixels
-                        val size = if (isMini) 108 else 176
-                        mascotParams.x += dirX
-                        if (mascotParams.x > screenW - size) {
-                            dirX = -4
-                            mascotView.scaleX = -1f
-                        } else if (mascotParams.x < 16) {
-                            dirX = 4
-                            mascotView.scaleX = 1f
+            val calm = !isSleeping && !isThinking && !isDragging && panelView == null && !agentMoving
+            if (!isDragging && !isThinking && panelView == null && !isSleeping && now - lastInteractTime > 45000L) goSleep()
+            if (calm) {
+                tickCount += 1
+                // танец под музыку
+                if (InternalAudioService.isListening && InternalAudioService.currentLevel > 0.14f) {
+                    dancing = true; walking = false
+                    miku.tempo = (0.8f + InternalAudioService.currentLevel * 1.4f).coerceIn(0.8f, 2f)
+                } else { dancing = false; miku.tempo = 1f }
+                // автономное поведение
+                if (!dancing && !speaking && (funAnim == null || now >= funUntil)) {
+                    funAnim = null
+                    if (walking && now >= walkUntil) { walking = false; nextBehaviorAt = now + 2500L + (Math.random() * 3500).toLong() }
+                    else if (!walking && now >= nextBehaviorAt && !miku.isReacting) {
+                        val r = Math.random()
+                        nextBehaviorAt = now + 3000L + (Math.random() * 5000).toLong()
+                        when {
+                            r < 0.40 && pMode != "eco" && !lowBattery -> { walking = true; walkUntil = now + 3000L + (Math.random() * 5000).toLong(); xf = mascotParams.x.toFloat(); miku.facing = if (Math.random() < 0.5) 1 else -1 }
+                            r < 0.55 -> miku.react("look") { updateAnim() }
+                            r < 0.65 -> miku.react("wave") { updateAnim() }
+                            r < 0.72 -> miku.react("yawn") { updateAnim() }
+                            r < 0.80 -> miku.react("hop") { updateAnim() }
+                            r < 0.86 -> miku.react("wink") { updateAnim() }
+                            r < 0.92 -> { funAnim = "dance"; funUntil = now + 3500L }
+                            r < 0.96 -> { funAnim = "sparkle"; funUntil = now + 2500L }
+                            else -> miku.react("shy") { updateAnim() }
                         }
-                        val walkFrames = intArrayOf(R.drawable.miku_walk1, R.drawable.miku_walk2, R.drawable.miku_walk3, R.drawable.miku_walk4)
-                        walkStep = (walkStep + 1) % 4
-                        mascotView.setImageResource(walkFrames[walkStep])
-                        windowManager.updateViewLayout(mascotView, mascotParams)
-                    } else {
-                        val blink = tickCount % 16 == 0
-                        val breath = tickCount % 6 < 3
-                        mascotView.setImageResource(when {
-                            blink -> R.drawable.miku_blink
-                            breath -> R.drawable.miku_idle
-                            else -> R.drawable.miku_idle2
-                        })
                     }
                 }
-            }
-            if (!isSleeping && !isThinking && InternalAudioService.isListening) {
-                val lvl = InternalAudioService.currentLevel
-                if (lvl > 0.14f) {
-                    val bounce = 1f + (lvl * 0.18f)
-                    mascotView.scaleX = (if (dirX < 0) -1f else 1f) * bounce
-                    mascotView.scaleY = bounce
-                    mascotView.setImageResource(if (tickCount % 2 == 0) R.drawable.miku_dance1 else R.drawable.miku_dance2)
-                } else {
-                    mascotView.scaleX = if (dirX < 0) -1f else 1f
-                    mascotView.scaleY = 1f
+                // моргание
+                if (now >= nextBlinkAt) {
+                    nextBlinkAt = now + 2200L + (Math.random() * 3000).toLong()
+                    if (baseAnimId(now) == "idle" && !miku.isReacting) miku.react("blink") { updateAnim() }
                 }
             }
+            updateAnim()
+
             if (timerEndMs > 0L && now >= timerEndMs) {
                 timerEndMs = 0L
-                mascotView.setImageResource(R.drawable.miku_happy)
+                playFun("cheer", 4000)
                 showUndertaleSpeech("⏰ Время вышло! Отличная работа!")
             }
-            if (!isSleeping && !isThinking && panelView == null && speechBubble == null && tickCount % 160 == 0) {
+            if (calm && speechBubble == null && tickCount % 130 == 0) {
                 val health = PhoneMonitor.scan(this@FloatingMascotService)
                 val warn = PhoneMonitor.checkWarning(health)
                 if (warn != null) {
                     val lastT = lastWarnTimes[warn.first] ?: 0L
                     if (now - lastT > 300000L) {
                         lastWarnTimes[warn.first] = now
-                        mascotView.setImageResource(R.drawable.miku_surprised)
+                        miku.react("surprised") { updateAnim() }
                         showUndertaleSpeech(warn.second)
                     }
                 }
             }
-            if (!isSleeping && !isThinking && panelView == null && speechBubble == null && tickCount % 90 == 0 && prefs.workMode != "companion") {
+            if (calm && speechBubble == null && tickCount % 76 == 0 && prefs.workMode != "companion") {
                 val acc = AssistantAccessibilityService.instance
                 if (acc != null) {
                     val snap = acc.dumpScreenElements()
                     val h = snap.hashCode()
                     if (lastScreenHash != 0 && h != lastScreenHash) {
-                        mascotView.setImageResource(R.drawable.miku_surprised)
-                        handler.postDelayed({
-                            if (!isThinking && !isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
-                        }, 900)
+                        miku.react("surprised") { updateAnim() }
                         if (now - lastCuriosityTime > 45000L && Math.random() < 0.4 && snap.length > 10) {
                             lastCuriosityTime = now
                             thread {
                                 val res = acc.captureAnnotatedScreenBase64()
-        val b64 = res.first
+                                val b64 = res.first
                                 val q = AgentBrain.askCuriosity(prefs, snap, b64)
                                 if (!q.isNullOrBlank() && !isThinking && panelView == null) {
                                     showUndertaleSpeech(q)
@@ -200,7 +269,7 @@ class FloatingMascotService : Service() {
                     lastScreenHash = h
                 }
             }
-            handler.postDelayed(this, delay)
+            handler.postDelayed(this, if (isSleeping) 700L else 250L)
         }
     }
 
@@ -213,6 +282,8 @@ class FloatingMascotService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_POWER_CONNECTED)
         }
         registerReceiver(systemReceiver, filter)
 
@@ -220,10 +291,12 @@ class FloatingMascotService : Service() {
         mascotView = ImageView(this).apply {
             setImageResource(R.drawable.miku_happy)
         }
+        miku = MikuAnimator(mascotView)
+        miku.onTick = animTick
 
         mascotParams = WindowManager.LayoutParams(
-            176,
-            176,
+            basePx,
+            basePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
@@ -240,13 +313,13 @@ class FloatingMascotService : Service() {
 
         mascotView.setOnTouchListener { _, event ->
             lastInteractTime = System.currentTimeMillis()
-            if (isSleeping) {
-                isSleeping = false
-                mascotView.setImageResource(R.drawable.miku_happy)
-            }
+            if (isSleeping) wakeUp()
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     isDragging = true
+                    dragMoved = false
+                    walking = false
+                    lastRawX = event.rawX
                     startX = mascotParams.x
                     startY = mascotParams.y
                     touchX = event.rawX
@@ -256,9 +329,9 @@ class FloatingMascotService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - touchX
                     val dy = event.rawY - touchY
-                    if (abs(dx) > 45 || abs(dy) > 45) {
-                        mascotView.setImageResource(R.drawable.miku_surprised)
-                    }
+                    if (abs(dx) > 20 || abs(dy) > 20) { dragMoved = true; updateAnim() }
+                    miku.extraRot = (miku.extraRot * 0.8f + (event.rawX - lastRawX) * 1.1f).coerceIn(-22f, 22f)
+                    lastRawX = event.rawX
                     mascotParams.x = startX + dx.toInt()
                     mascotParams.y = startY + dy.toInt()
                     windowManager.updateViewLayout(mascotView, mascotParams)
@@ -266,6 +339,9 @@ class FloatingMascotService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     isDragging = false
+                    xf = mascotParams.x.toFloat()
+                    if (dragMoved) { dragMoved = false; miku.play(baseAnimId(), true); miku.react("land") { updateAnim() } }
+                    else miku.react("hop") { updateAnim() }
                     if (abs(event.rawX - touchX) < 14 && abs(event.rawY - touchY) < 14) {
                         val now = System.currentTimeMillis()
                         if (now - lastTapTime < 280L) {
@@ -285,18 +361,14 @@ class FloatingMascotService : Service() {
             }
         }
 
-        mascotView.scaleX = 0.2f
-        mascotView.scaleY = 0.2f
         mascotView.alpha = 0f
         windowManager.addView(mascotView, mascotParams)
-        mascotView.animate()
-            .scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(420)
-            .setInterpolator(android.view.animation.OvershootInterpolator(1.6f))
-            .start()
-        handler.postDelayed({
-            if (!isThinking && !isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
-        }, 1200)
+        mascotView.animate().alpha(1f).setDuration(420).start()
+        xf = mascotParams.x.toFloat()
+        nextBehaviorAt = System.currentTimeMillis() + 4000L
+        nextBlinkAt = System.currentTimeMillis() + 2500L
+        miku.start()
+        miku.react("surprised") { miku.react("wave") { updateAnim() } }
         handler.post(walkRunnable)
     }
 
@@ -329,7 +401,7 @@ class FloatingMascotService : Service() {
     private fun walkToAndWait(targetX: Int, targetY: Int) {
         if (targetX <= 0 || targetY <= 0) return
         val latch = CountDownLatch(1)
-        val size = if (isMini) 108 else 176
+        val size = curSize()
         val destX = (targetX - size / 2).coerceAtLeast(0)
         val destY = (targetY - size / 2).coerceAtLeast(0)
         val startX = mascotParams.x
@@ -338,20 +410,19 @@ class FloatingMascotService : Service() {
         var i = 0
         val r = object : Runnable {
             override fun run() {
+                if (i == 0) { agentMoving = true; walking = false; miku.facing = if (destX < startX) -1 else 1; miku.play("run", true) }
                 i += 1
                 val t = i.toFloat() / frames
                 val ease = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
                 mascotParams.x = (startX + (destX - startX) * ease).toInt()
                 mascotParams.y = (startY + (destY - startY) * ease).toInt()
-                mascotView.scaleX = if (destX < startX) -1f else 1f
-                if (i % 5 == 0) {
-                    mascotView.setImageResource(if ((i / 5) % 2 == 0) R.drawable.miku_walk1 else R.drawable.miku_walk2)
-                }
                 windowManager.updateViewLayout(mascotView, mascotParams)
                 if (i < frames) {
                     handler.postDelayed(this, 16)
                 } else {
-                    mascotView.setImageResource(R.drawable.miku_idle)
+                    xf = mascotParams.x.toFloat()
+                    agentMoving = false
+                    updateAnim()
                     latch.countDown()
                 }
             }
@@ -454,10 +525,11 @@ class FloatingMascotService : Service() {
 
     private fun toggleMiniMode() {
         isMini = !isMini
-        val sz = if (isMini) 108 else 176
+        val sz = curSize()
         mascotParams.width = sz
         mascotParams.height = sz
         windowManager.updateViewLayout(mascotView, mascotParams)
+        miku.react("hop") { updateAnim() }
     }
 
     private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null) {
@@ -524,6 +596,9 @@ class FloatingMascotService : Service() {
             }
             speechTextView?.text = ""
             if (prefs.ttsEnabled) speaker.speak(fullText)
+            reactToText(fullText)
+            speaking = true
+            updateAnim()
 
             thread {
                 val sb = StringBuilder()
@@ -538,6 +613,7 @@ class FloatingMascotService : Service() {
                     }
                     Thread.sleep(speed)
                 }
+                handler.post { speaking = false; updateAnim() }
                 onComplete?.let { handler.post(it) }
             }
         }
@@ -601,7 +677,7 @@ class FloatingMascotService : Service() {
             closing?.animate()?.scaleX(0.88f)?.scaleY(0.88f)?.alpha(0f)?.setDuration(160)?.withEndAction {
                 try { windowManager.removeView(closing) } catch (_: Exception) {}
             }?.start()
-            mascotView.setImageResource(R.drawable.miku_idle)
+            updateAnim()
             return
         }
 
@@ -747,6 +823,17 @@ class FloatingMascotService : Service() {
             val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
             showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist)
         }
+        val btnDance = makeSoftBtn("💃 Танец", pink) {
+            windowManager.removeView(panelView)
+            panelView = null
+            playFun("dance", 6000)
+            showUndertaleSpeech("Танцуем! ♪")
+        }
+        val btnAnims = makeSoftBtn("🎭 Анимации", teal) {
+            windowManager.removeView(panelView)
+            panelView = null
+            runAnimDemo()
+        }
         val btnStop = makeSoftBtn("⏹ Стоп", pink) {
             cancelFlag.set(true)
             speaker.stopSpeaking()
@@ -762,6 +849,7 @@ class FloatingMascotService : Service() {
             addView(rowOf(btnTorch, btnTimer))
             addView(rowOf(btnAudio, btnNotes))
             addView(rowOf(btnClip, btnHist))
+            addView(rowOf(btnDance, btnAnims))
             addView(rowOf(btnStop, btnHide))
         }
 
@@ -863,7 +951,7 @@ class FloatingMascotService : Service() {
 
     private fun executeCameraLook(question: String, useFront: Boolean) {
         isThinking = true
-        mascotView.setImageResource(R.drawable.miku_think)
+        updateAnim()
         showUndertaleSpeech("Смотрю через камеру...")
         thread {
             val b64 = CameraEyeHelper.captureSingleFrameBase64(this, useFront)
@@ -876,7 +964,7 @@ class FloatingMascotService : Service() {
             prefs.appendHistory("Мику", answer)
             handler.postDelayed({
                 isThinking = false
-                if (!isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+                if (!isSleeping) updateAnim()
             }, 1200)
         }
     }
@@ -884,7 +972,7 @@ class FloatingMascotService : Service() {
     private fun executeGoal(goal: String) {
         prefs.appendHistory("Вы", goal)
         isThinking = true
-        mascotView.setImageResource(R.drawable.miku_think)
+        updateAnim()
         showUndertaleSpeech("Думаю...")
 
         thread {
@@ -910,7 +998,7 @@ class FloatingMascotService : Service() {
                     }
 
                     if (prefs.workMode != "agent" || step.action == "done") {
-                        handler.post { mascotView.setImageResource(R.drawable.miku_happy) }
+                        handler.post { playFun("happy", 2500) }
                         break
                     }
 
@@ -1020,10 +1108,27 @@ class FloatingMascotService : Service() {
             } finally {
                 handler.postDelayed({
                     isThinking = false
-                    if (!isSleeping) mascotView.setImageResource(R.drawable.miku_idle)
+                    if (!isSleeping) updateAnim()
                 }, 1400)
             }
         }
+    }
+
+    private fun runAnimDemo() {
+        val ids = listOf("idle", "walk", "run", "talk", "think", "happy", "hop", "cheer", "laugh", "wave", "dance", "dance_fast",
+            "surprised", "love", "shy", "wink", "sparkle", "sad", "angry", "yawn", "sleep", "held")
+        fun next(i: Int) {
+            if (i >= ids.size || cancelFlag.get()) { updateAnim(); return }
+            val id = ids[i]
+            funAnim = id; funUntil = System.currentTimeMillis() + 2300L
+            miku.play(id, true)
+            if (!MikuAnimator.Registry.isLoop(id)) miku.react(id)
+            speechTextView?.text = id
+            handler.postDelayed({ next(i + 1) }, 2300L)
+        }
+        cancelFlag.set(false)
+        showUndertaleSpeech("Показываю все анимации: ${ids.size} шт.")
+        handler.postDelayed({ next(0) }, 900L)
     }
 
     private fun startAsForeground() {
@@ -1042,6 +1147,7 @@ class FloatingMascotService : Service() {
         super.onDestroy()
         unregisterReceiver(systemReceiver)
         handler.removeCallbacks(walkRunnable)
+        miku.stop()
         speaker.shutdown()
         speechRecognizer?.destroy()
         panelView?.let { windowManager.removeView(it) }
