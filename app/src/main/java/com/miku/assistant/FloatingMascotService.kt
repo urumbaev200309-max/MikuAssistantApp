@@ -77,6 +77,9 @@ class FloatingMascotService : Service() {
     private var funUntil = 0L
     private var xf = 80f
     private var lastRawX = 0f
+    private var lastAppReact = 0L
+    private var lastNightNudge = 0L
+    private var lowBattNotified = false
 
     private val cancelFlag = AtomicBoolean(false)
     private val stopTypingFlag = AtomicBoolean(false)
@@ -94,12 +97,15 @@ class FloatingMascotService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> goSleep()
                 Intent.ACTION_SCREEN_ON -> wakeUp()
+                Intent.ACTION_USER_PRESENT -> if (prefs.notifDigest) thread { Thread.sleep(1300); showNotificationDigest(false) }
                 Intent.ACTION_POWER_CONNECTED -> playFun("sparkle", 3500)
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
                     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                     isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
                     lowBattery = level <= 20 && !isCharging
+                    if (lowBattery && !lowBattNotified && ::miku.isInitialized) { lowBattNotified = true; playFun("sad", 3500); showUndertaleSpeech("Батарея $level%… Поставишь меня на зарядку?") }
+                    if (!lowBattery) lowBattNotified = false
                     updateAnim()
                 }
             }
@@ -124,10 +130,10 @@ class FloatingMascotService : Service() {
     private fun baseAnimId(now: Long = System.currentTimeMillis()): String = when {
         isDragging && dragMoved -> "held"
         isSleeping -> "sleep"
+        funAnim != null && now < funUntil -> funAnim!!
         isThinking -> "think"
         speaking -> "talk"
         dancing -> if (InternalAudioService.currentLevel > 0.5f) "dance_fast" else "dance"
-        funAnim != null && now < funUntil -> funAnim!!
         walking -> "walk"
         lowBattery -> "sad"
         else -> "idle"
@@ -283,6 +289,7 @@ class FloatingMascotService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_POWER_CONNECTED)
         }
         registerReceiver(systemReceiver, filter)
@@ -368,6 +375,7 @@ class FloatingMascotService : Service() {
         nextBehaviorAt = System.currentTimeMillis() + 4000L
         nextBlinkAt = System.currentTimeMillis() + 2500L
         miku.start()
+        AssistantAccessibilityService.onAppChanged = { pkg -> handler.post { reactToApp(pkg) } }
         miku.react("surprised") { miku.react("wave") { updateAnim() } }
         handler.post(walkRunnable)
     }
@@ -431,41 +439,36 @@ class FloatingMascotService : Service() {
         latch.await()
     }
 
-    private fun performUnblockedTap(acc: AssistantAccessibilityService, x: Int, y: Int): Boolean {
+    /** Делает ВСЕ окна Мику (маскот, реплика, панель) «прозрачными для касаний», чтобы жест не попал в её же интерфейс. */
+    private fun setOverlaysTouchable(touchable: Boolean) {
         val latch = CountDownLatch(1)
         handler.post {
-            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windowManager.updateViewLayout(mascotView, mascotParams)
+            for (v in listOfNotNull<android.view.View>(mascotView, speechBubble, panelView)) {
+                val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
+                lp.flags = if (touchable) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                           else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                try { windowManager.updateViewLayout(v, lp) } catch (_: Exception) {}
+            }
             latch.countDown()
         }
         latch.await()
-        Thread.sleep(60)
-        val ok = acc.tapAt(x, y)
-        Thread.sleep(240)
-        handler.post {
-            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            windowManager.updateViewLayout(mascotView, mascotParams)
-        }
-        return ok
     }
 
-    private fun performUnblockedSwipe(acc: AssistantAccessibilityService, x1: Int, y1: Int, x2: Int, y2: Int): Boolean {
-        val latch = CountDownLatch(1)
-        handler.post {
-            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windowManager.updateViewLayout(mascotView, mascotParams)
-            latch.countDown()
-        }
-        latch.await()
-        Thread.sleep(50)
-        val ok = acc.swipeOrDrag(x1, y1, x2, y2, 300L)
-        Thread.sleep(320)
-        handler.post {
-            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            windowManager.updateViewLayout(mascotView, mascotParams)
-        }
-        return ok
+    private fun <T> unblocked(settleMs: Long = 60L, afterMs: Long = 240L, block: () -> T): T {
+        setOverlaysTouchable(false)
+        Thread.sleep(settleMs)
+        try { return block() } finally { Thread.sleep(afterMs); setOverlaysTouchable(true) }
     }
+
+    private fun performUnblockedTap(acc: AssistantAccessibilityService, x: Int, y: Int): Boolean =
+        unblocked(60L, 240L) { acc.tapAt(x, y) }
+
+    private fun performUnblockedSwipe(acc: AssistantAccessibilityService, x1: Int, y1: Int, x2: Int, y2: Int): Boolean =
+        unblocked(50L, 320L) { acc.swipeOrDrag(x1, y1, x2, y2, 300L) }
+
+    private fun pointFor(step: AgentStep, acc: AssistantAccessibilityService): android.graphics.Point? =
+        (if (step.elementId > 0) acc.getCoordsById(step.elementId) else null)
+            ?: (if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else if (step.target.isNotBlank()) acc.findCoordsByText(step.target) else null)
 
     private fun captureCleanScreenBase64(acc: AssistantAccessibilityService?): String? {
         if (acc == null) return null
@@ -487,40 +490,30 @@ class FloatingMascotService : Service() {
         return b64
     }
 
-    private fun performUnblockedDrawStrokes(acc: AssistantAccessibilityService, strokes: List<List<Pair<Int, Int>>>): Boolean {
-        val latch = CountDownLatch(1)
-        handler.post {
-            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windowManager.updateViewLayout(mascotView, mascotParams)
-            latch.countDown()
-        }
-        latch.await()
-        Thread.sleep(50)
-        val ok = acc.drawStrokes(strokes)
-        Thread.sleep(160)
-        handler.post {
-            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            windowManager.updateViewLayout(mascotView, mascotParams)
-        }
-        return ok
-    }
+    private fun performUnblockedDrawStrokes(acc: AssistantAccessibilityService, strokes: List<List<Pair<Int, Int>>>): Boolean =
+        unblocked(50L, 160L) { acc.drawStrokes(strokes) }
 
-    private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean {
+    private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean =
+        unblocked(50L, (pts.size * 75L).coerceIn(300L, 2300L)) { acc.drawPath(pts) }
+
+    private fun captureCleanAnnotated(acc: AssistantAccessibilityService?): Pair<String?, String> {
+        if (acc == null) return null to ""
         val latch = CountDownLatch(1)
         handler.post {
-            mascotParams.flags = mascotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windowManager.updateViewLayout(mascotView, mascotParams)
+            mascotView.visibility = android.view.View.INVISIBLE
+            speechBubble?.visibility = android.view.View.INVISIBLE
+            panelView?.visibility = android.view.View.INVISIBLE
             latch.countDown()
         }
         latch.await()
-        Thread.sleep(50)
-        val ok = acc.drawPath(pts)
-        Thread.sleep((pts.size * 75L).coerceIn(300L, 2300L))
+        Thread.sleep(55)
+        val res = acc.captureAnnotatedScreenBase64()
         handler.post {
-            mascotParams.flags = mascotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            windowManager.updateViewLayout(mascotView, mascotParams)
+            mascotView.visibility = android.view.View.VISIBLE
+            speechBubble?.visibility = android.view.View.VISIBLE
+            panelView?.visibility = android.view.View.VISIBLE
         }
-        return ok
+        return res
     }
 
     private fun toggleMiniMode() {
@@ -834,6 +827,11 @@ class FloatingMascotService : Service() {
             panelView = null
             runAnimDemo()
         }
+        val btnNotif = makeSoftBtn("🔔 Уведомления", teal) {
+            windowManager.removeView(panelView)
+            panelView = null
+            thread { showNotificationDigest(true) }
+        }
         val btnStop = makeSoftBtn("⏹ Стоп", pink) {
             cancelFlag.set(true)
             speaker.stopSpeaking()
@@ -850,6 +848,7 @@ class FloatingMascotService : Service() {
             addView(rowOf(btnAudio, btnNotes))
             addView(rowOf(btnClip, btnHist))
             addView(rowOf(btnDance, btnAnims))
+            addView(fullRow(btnNotif))
             addView(rowOf(btnStop, btnHide))
         }
 
@@ -981,7 +980,7 @@ class FloatingMascotService : Service() {
                 val acc = AssistantAccessibilityService.instance
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                val maxSteps = if (prefs.workMode == "agent") 12 else 1
+                val maxSteps = if (prefs.workMode == "agent") 20 else 1
 
                 val sw = resources.displayMetrics.widthPixels
                 val sh = resources.displayMetrics.heightPixels
@@ -989,21 +988,42 @@ class FloatingMascotService : Service() {
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
                     val screen = acc?.dumpScreenElements() ?: "[]"
-                    val screenB64 = captureCleanScreenBase64(acc)
-                    val step = AgentBrain.decideNextStep(prefs, goal, screen, screenB64, sw, sh, stepHistory, clip)
+                    val (screenB64, btnList) = captureCleanAnnotated(acc)
+                    val step = AgentBrain.decideNextStep(prefs, goal, screen + "\nПронумерованные кнопки: " + btnList, screenB64, sw, sh, stepHistory, clip, envInfo())
+                    if (step.remember.isNotBlank()) prefs.addFact(step.remember)
+                    if (step.emotion.isNotBlank()) playEmotion(step.emotion)
 
                     if (step.reply.isNotBlank()) {
                         showUndertaleSpeech(step.reply)
                         prefs.appendHistory("Мику", step.reply)
                     }
 
-                    if (prefs.workMode != "agent" || step.action == "done") {
+                    if (prefs.workMode != "agent" || step.action == "done" || step.action == "ask") {
                         handler.post { playFun("happy", 2500) }
                         break
                     }
 
+                    // Системные действия: работают и без нажатий по экрану
+                    if (step.action in PhoneControl.SYSTEM_ACTIONS) {
+                        val risky = step.requiresConfirm || step.action in setOf("sms", "dial", "power_menu", "lock_screen")
+                        if (prefs.safeMode && risky && !askUserConfirm("${step.action}: ${step.target} ${step.text}")) {
+                            showUndertaleSpeech("Хорошо, отменяю!")
+                            break
+                        }
+                        val okSys = if (step.action == "read_notifications") { showNotificationDigest(true); true } else PhoneControl.execute(this, acc, step)
+                        stepHistory.add("${step.action}(${step.target}) -> executed=$okSys")
+                        if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
+                        Thread.sleep(450)
+                        continue
+                    }
+
                     if (acc == null) {
                         showUndertaleSpeech("Включи Спец. возможности в настройках, чтобы я могла нажимать!")
+                        break
+                    }
+                    // Защита: не нажимать на собственное приложение
+                    if (acc.foregroundPackageName() == packageName && step.action in setOf("click", "type", "swipe", "draw", "long_press", "double_tap", "tap_seq", "drag", "pinch_in", "pinch_out")) {
+                        showUndertaleSpeech("Сейчас открыто моё приложение — я не буду нажимать сама на себя. Открой нужное приложение или скажи «открой …».")
                         break
                     }
 
@@ -1052,6 +1072,27 @@ class FloatingMascotService : Service() {
                                 walkToAndWait(step.x, step.y)
                                 performUnblockedSwipe(acc, step.x, step.y, step.x2, step.y2)
                             } else false
+                        }
+                        "long_press" -> {
+                            val pt = pointFor(step, acc)
+                            if (pt != null) { walkToAndWait(pt.x, pt.y); unblocked(60L, 200L) { acc.longPress(pt.x, pt.y, if (step.amount > 0) step.amount.toLong() else 650L) } } else false
+                        }
+                        "double_tap" -> {
+                            val pt = pointFor(step, acc)
+                            if (pt != null) { walkToAndWait(pt.x, pt.y); unblocked(60L, 200L) { acc.doubleTap(pt.x, pt.y) } } else false
+                        }
+                        "tap_seq" -> {
+                            if (step.points.isNotEmpty()) { walkToAndWait(step.points[0].first, step.points[0].second); unblocked(60L, 200L) { acc.tapSequence(step.points) } } else false
+                        }
+                        "drag" -> {
+                            if (step.x > 0 && step.y > 0 && step.x2 > 0 && step.y2 > 0) {
+                                walkToAndWait(step.x, step.y)
+                                unblocked(50L, 250L) { acc.drag(step.x, step.y, step.x2, step.y2, if (step.amount > 0) step.amount.toLong() else 700L) }
+                            } else false
+                        }
+                        "pinch_in", "pinch_out" -> {
+                            val pt = pointFor(step, acc) ?: android.graphics.Point(sw / 2, sh / 2)
+                            unblocked(50L, 250L) { acc.pinch(pt.x, pt.y, step.action == "pinch_out") }
                         }
                         "camera_look", "camera_front" -> {
                             val b64 = CameraEyeHelper.captureSingleFrameBase64(this, step.action == "camera_front")
@@ -1114,6 +1155,73 @@ class FloatingMascotService : Service() {
         }
     }
 
+    private fun playEmotion(e: String) {
+        when (e.lowercase()) {
+            "happy" -> playFun("happy", 3500)
+            "love" -> playFun("love", 3500)
+            "laugh" -> playFun("laugh", 3000)
+            "surprised" -> playFun("surprised", 0)
+            "sad" -> playFun("sad", 3500)
+            "shy" -> playFun("shy", 0)
+            "wink" -> playFun("wink", 0)
+            "angry" -> playFun("angry", 2500)
+        }
+    }
+
+    private fun reactToApp(pkg: String) {
+        val now = System.currentTimeMillis()
+        if (isSleeping || isThinking || agentMoving || panelView != null || now - lastAppReact < 90000L || Math.random() > 0.45) return
+        val p = pkg.lowercase()
+        lastAppReact = now
+        when {
+            listOf("game", "chess", "supercell", "roblox", "mojang", "puzzle", "unity").any { it in p } -> { playFun("sparkle", 3000); if (Math.random() < 0.5) showUndertaleSpeech("О, игры! Если захочешь — сыграю с тобой.") }
+            listOf("youtube", "netflix", "twitch", "tiktok", "video").any { it in p } -> playFun("look", 0)
+            listOf("camera").any { it in p } -> { playFun("wink", 0); showUndertaleSpeech("Скажи «сыр»!") }
+            listOf("music", "spotify", "yandex.music", "deezer").any { it in p } -> playFun("dance", 4500)
+            listOf("telegram", "whatsapp", "vkontakte", "viber", "messenger").any { it in p } -> playFun("wave", 0)
+            "settings" in p -> playFun("think", 2500)
+            else -> {}
+        }
+        // ночное напоминание
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        if (h in 1..4 && now - lastNightNudge > 3 * 3600000L && speechBubble == null) {
+            lastNightNudge = now
+            playFun("yawn", 0)
+            showUndertaleSpeech("Уже глубокая ночь… Может, пора спать? Я посторожу телефон!")
+        }
+    }
+
+    private fun envInfo(): String {
+        val cal = java.util.Calendar.getInstance()
+        val time = String.format("%02d:%02d", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+        val day = java.text.SimpleDateFormat("EEEE, d MMMM yyyy", java.util.Locale("ru")).format(java.util.Date())
+        val bm = getSystemService(BATTERY_SERVICE) as android.os.BatteryManager
+        val lvl = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val pkg = AssistantAccessibilityService.currentPkg
+        val app = if (pkg.isBlank()) "неизвестно" else try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+        val notifs = if (prefs.notifAI && NotifStore.isEnabled(this)) NotifStore.recent(5).joinToString("; ") { "${it.app}: ${it.title}" } else ""
+        return "$day, $time; батарея $lvl%${if (isCharging) " (заряжается)" else ""}; сейчас открыто: $app" + if (notifs.isNotBlank()) "; последние уведомления: $notifs" else ""
+    }
+
+    /** Рассказывает об уведомлениях: после разблокировки (manual=false) или по запросу (manual=true). Вызывать из фонового потока. */
+    private fun showNotificationDigest(manual: Boolean) {
+        if (!NotifStore.isEnabled(this)) {
+            if (manual) {
+                showUndertaleSpeech("Мне нужен доступ к уведомлениям. Открываю настройки — включи «Miku уведомления»!")
+                handler.post { try { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
+            }
+            return
+        }
+        val items = if (manual) NotifStore.recent(12) else NotifStore.pending()
+        if (items.isEmpty()) { if (manual) showUndertaleSpeech("Новых уведомлений нет — тишина и покой!"); return }
+        if (!manual && (isThinking || speechBubble != null)) return
+        val text = AgentBrain.summarizeNotifications(prefs, items)
+        NotifStore.markShown()
+        playFun("surprised", 0)
+        showUndertaleSpeech(text)
+        prefs.appendHistory("Мику", "(уведомления) " + text.take(300))
+    }
+
     private fun runAnimDemo() {
         val ids = listOf("idle", "walk", "run", "talk", "think", "happy", "hop", "cheer", "laugh", "wave", "dance", "dance_fast",
             "surprised", "love", "shy", "wink", "sparkle", "sad", "angry", "yawn", "sleep", "held")
@@ -1148,6 +1256,7 @@ class FloatingMascotService : Service() {
         unregisterReceiver(systemReceiver)
         handler.removeCallbacks(walkRunnable)
         miku.stop()
+        AssistantAccessibilityService.onAppChanged = null
         speaker.shutdown()
         speechRecognizer?.destroy()
         panelView?.let { windowManager.removeView(it) }

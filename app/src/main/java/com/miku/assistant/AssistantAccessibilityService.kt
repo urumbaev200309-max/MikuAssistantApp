@@ -29,6 +29,9 @@ class AssistantAccessibilityService : AccessibilityService() {
 
     companion object {
         var instance: AssistantAccessibilityService? = null
+        /** последнее приложение на экране (без SystemUI, клавиатуры и самой Мику) */
+        @Volatile var currentPkg: String = ""
+        var onAppChanged: ((String) -> Unit)? = null
     }
 
     private val lastElementCoords = mutableMapOf<Int, Point>()
@@ -38,7 +41,12 @@ class AssistantAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName || pkg.startsWith("com.android.systemui") || pkg.contains("inputmethod") || pkg.contains("keyboard")) return
+        if (pkg != currentPkg) { currentPkg = pkg; onAppChanged?.invoke(pkg) }
+    }
 
     override fun onInterrupt() {}
 
@@ -63,7 +71,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     private fun collectNodes(node: AccessibilityNodeInfo?, arr: JSONArray, depth: Int) {
-        if (node == null || depth > 16 || arr.length() >= 120) return
+        if (node == null || depth > 18 || arr.length() >= 160) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
         val text = node.text?.toString()?.trim().orEmpty()
@@ -79,6 +87,11 @@ class AssistantAccessibilityService : AccessibilityService() {
             if (resId.isNotEmpty() && text.isEmpty() && desc.isEmpty()) obj.put("id", resId.take(40))
             obj.put("x", rect.centerX())
             obj.put("y", rect.centerY())
+            obj.put("l", rect.left); obj.put("t", rect.top); obj.put("r", rect.right); obj.put("b", rect.bottom)
+            if (node.isChecked) obj.put("checked", true)
+            if (node.isSelected) obj.put("selected", true)
+            if (!node.isEnabled) obj.put("disabled", true)
+            if (node.isScrollable) obj.put("scroll", true)
             if (node.isClickable) obj.put("click", true)
             if (node.isEditable) obj.put("edit", true)
             arr.put(obj)
@@ -104,18 +117,19 @@ class AssistantAccessibilityService : AccessibilityService() {
                 val cx = o.optInt("x", -1)
                 val cy = o.optInt("y", -1)
                 val isClick = o.optBoolean("click", false) || o.optBoolean("edit", false)
-                if (cx > 0 && cy > 0 && (isClick || nextId <= 45)) {
+                if (cx > 0 && cy > 0 && (isClick || nextId <= 70)) {
                     val id = nextId++
                     lastElementCoords[id] = Point(cx, cy)
                     val label = o.optString("text", o.optString("desc", o.optString("id", ""))).take(28)
-                    val r = Rect(cx - 28, cy - 18, cx + 28, cy + 18)
+                    val r = if (o.has("l") && o.optInt("r") - o.optInt("l") in 8..700 && o.optInt("b") - o.optInt("t") in 8..500)
+                        Rect(o.optInt("l"), o.optInt("t"), o.optInt("r"), o.optInt("b")) else Rect(cx - 28, cy - 18, cx + 28, cy + 18)
                     boxes.add(Triple(id, r, label))
-                    if (nextId > 45) break
+                    if (nextId > 70) break
                 }
             }
         }
         val elementsSummary = boxes.joinToString("; ") { (id, r, lbl) ->
-            "#$id[$lbl]@(${r.centerX()},${r.centerY()})"
+            "#$id[$lbl]@(${lastElementCoords[id]?.x},${lastElementCoords[id]?.y})"
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to elementsSummary
 
@@ -363,6 +377,64 @@ class AssistantAccessibilityService : AccessibilityService() {
             }
         }
         return anyOk
+    }
+
+    private fun dispatchAndWait(g: GestureDescription, timeoutMs: Long): Boolean {
+        val latch = CountDownLatch(1)
+        val ok = dispatchGesture(g, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { latch.countDown() }
+            override fun onCancelled(gestureDescription: GestureDescription?) { latch.countDown() }
+        }, null)
+        if (ok) latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    fun longPress(x: Int, y: Int, ms: Long = 650L): Boolean {
+        if (x <= 0 || y <= 0) return false
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        return dispatchAndWait(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(300L, 3000L))).build(), ms + 400)
+    }
+
+    fun doubleTap(x: Int, y: Int): Boolean {
+        if (x <= 0 || y <= 0) return false
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+            .addStroke(GestureDescription.StrokeDescription(path, 140, 50)).build()
+        return dispatchAndWait(g, 700)
+    }
+
+    /** Последовательные нажатия — для шахмат (откуда → куда), клавиатур, кодов и игр. */
+    fun tapSequence(points: List<Pair<Int, Int>>, gapMs: Long = 380L): Boolean {
+        var ok = false
+        for ((x, y) in points) {
+            if (x <= 0 || y <= 0) continue
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            if (dispatchAndWait(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), 500)) ok = true
+            Thread.sleep(gapMs)
+        }
+        return ok
+    }
+
+    /** Перетаскивание с настраиваемой скоростью (фигуры, ползунки, карточки). */
+    fun drag(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): Boolean {
+        if (x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0) return false
+        val path = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
+        val d = ms.coerceIn(150L, 2500L)
+        return dispatchAndWait(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, d)).build(), d + 400)
+    }
+
+    /** Масштабирование двумя пальцами (карты, фото). */
+    fun pinch(cx: Int, cy: Int, zoomIn: Boolean): Boolean {
+        if (cx <= 0 || cy <= 0) return false
+        val near = 60f; val far = 280f
+        val (a, b) = if (zoomIn) near to far else far to near
+        val p1 = Path().apply { moveTo(cx - a, cy.toFloat()); lineTo(cx - b, cy.toFloat()) }
+        val p2 = Path().apply { moveTo(cx + a, cy.toFloat()); lineTo(cx + b, cy.toFloat()) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0, 400))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0, 400)).build()
+        return dispatchAndWait(g, 900)
     }
 
     fun clickByText(query: String): Boolean {

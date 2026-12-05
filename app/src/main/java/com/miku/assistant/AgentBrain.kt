@@ -21,7 +21,10 @@ data class AgentStep(
     val y2: Int = -1,
     val points: List<Pair<Int, Int>> = emptyList(),
     val strokes: List<List<Pair<Int, Int>>> = emptyList(),
-    val requiresConfirm: Boolean = false
+    val requiresConfirm: Boolean = false,
+    val amount: Int = 0,
+    val emotion: String = "",
+    val remember: String = ""
 )
 
 object AgentBrain {
@@ -44,6 +47,11 @@ object AgentBrain {
             q.contains("вверх") -> AgentStep("scroll_up", reply = "Листаю вверх!")
             q.contains("включи фонарик") -> AgentStep("torch_on", reply = "Включаю фонарик!")
             q.contains("выключи фонарик") -> AgentStep("torch_off", reply = "Выключаю фонарик!")
+            q.contains("уведомлен") -> AgentStep("read_notifications", reply = "Смотрю уведомления!")
+            q == "громче" -> AgentStep("volume_up", reply = "Громче!")
+            q == "тише" -> AgentStep("volume_down", reply = "Тише!")
+            q.contains("скриншот") -> AgentStep("screenshot", reply = "Делаю скриншот!")
+            q.contains("заблокируй") -> AgentStep("lock_screen", reply = "Блокирую экран!")
             q.contains("скан") -> AgentStep("scan_phone", reply = "Сканирую телефон!")
             else -> null
         }
@@ -63,6 +71,31 @@ object AgentBrain {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Короткий пересказ уведомлений. Без ключа или без разрешения на ИИ — локальный пересказ. */
+    fun summarizeNotifications(prefs: PrefsManager, items: List<NotifItem>): String {
+        if (items.isEmpty()) return "Новых уведомлений нет — тишина и покой!"
+        val local = localDigest(items)
+        if (prefs.apiKey.isBlank() || !prefs.notifAI) return local
+        val list = items.takeLast(20).joinToString("\n") { "- ${it.app}: ${it.title} — ${it.text}" }
+        val prompt = """
+            ${prefs.personality}
+            Пока экран телефона был выключен, пришли уведомления:
+            $list
+            Перескажи по-русски коротко и живо (до 4 коротких предложений): сначала самое важное (люди, звонки, доставка, банк, работа), похожее и рекламу объедини. Без JSON, без списков.
+        """.trimIndent()
+        return try { callModel(prefs, prompt, null, expectJson = false).trim().ifBlank { local } } catch (_: Exception) { local }
+    }
+
+    fun localDigest(items: List<NotifItem>): String {
+        val byApp = items.groupBy { it.app }
+        val lines = byApp.entries.take(5).map { (app, l) ->
+            val last = l.last()
+            val what = listOf(last.title, last.text).filter { it.isNotBlank() }.joinToString(": ").take(70)
+            if (l.size > 1) "$app (${l.size}): $what" else "$app — $what"
+        }
+        return "Пока тебя не было, пришло ${items.size}:\n" + lines.joinToString("\n")
     }
 
     fun describeCameraView(prefs: PrefsManager, userQuestion: String, cameraB64: String): String {
@@ -88,44 +121,59 @@ object AgentBrain {
         screenW: Int,
         screenH: Int,
         stepHistory: List<String>,
-        clipboardSnippet: String
+        clipboardSnippet: String,
+        envInfo: String = ""
     ): AgentStep {
         val key = prefs.apiKey.trim()
         if (key.isBlank()) {
             return AgentStep("done", reply = "Ой, ты ещё не вписал API-ключ в настройках! Загляни туда, и я всё смогу!")
         }
 
-        val historyText = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
+        val historyText = prefs.getHistory().takeLast(prefs.contextTurns).joinToString("\n") { "${it.first}: ${it.second.take(450)}" }
         val modeNote = when (prefs.workMode) {
-            "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не нажимай кнопки без просьбы (ставь action=\"done\")."
-            "companion" -> "Режим КОМПАНЬОН: просто поболтай с пользователем в reply, action=\"done\"."
-            else -> "Режим АГЕНТ: ты управляешь телефоном, играешь, рисуешь и выбираешь инструменты."
+            "assistant" -> "Режим АССИСТЕНТ: отвечай на вопросы, анализируй экран, не нажимай кнопки без просьбы (action=\"done\")."
+            "companion" -> "Режим КОМПАНЬОН: просто общайся с пользователем в reply, action=\"done\"."
+            else -> "Режим АГЕНТ: ты умеешь управлять телефоном, играть, рисовать и пользоваться системными функциями — но только когда это нужно пользователю."
         }
+        val askRule = if (prefs.askFirst)
+            "ОСТОРОЖНОСТЬ (включена): НЕ действуй по своей инициативе. Если пользователь просто беседует, спрашивает, делится мыслью — action=\"done\" и ответ словами. Если просьба неоднозначна (какое приложение? кому? что именно?) или действие необратимо / затрагивает других людей / деньги / удаление — action=\"ask\" и ОДИН короткий вопрос в reply, затем жди ответа (он придёт в диалоге; «да», «давай», «ок» относятся к твоему вопросу). Никогда не открывай приложения и не нажимай «на всякий случай»."
+        else
+            "Действуй уверенно, если просьба понятна; уточняй только при реальной неоднозначности или необратимых действиях (action=\"ask\")."
 
         val systemPrompt = """
             ${prefs.personality}
             $modeNote
-            Разрешение экрана телефона: ${screenW}x${screenH}. Координаты x от 0 до $screenW, y от 0 до $screenH.
-            Предпочтения пользователя: "${prefs.userNotes}"
-            Недавний диалог:
+            $askRule
+            Экран: ${screenW}x${screenH}. Координаты x 0..$screenW, y 0..$screenH.
+            Состояние телефона: $envInfo
+            Что ты знаешь о пользователе (долгая память): "${prefs.userNotes}"
+            Диалог (последние реплики, старые сверху):
             $historyText
-            ОБЩАЯ ЦЕЛЬ ПОЛЬЗОВАТЕЛЯ: "$userGoal"
+            ЗАПРОС ПОЛЬЗОВАТЕЛЯ: "$userGoal"
             Уже выполненные шаги: $stepHistory
             Буфер обмена: "${clipboardSnippet.take(160)}"
-            Элементы интерфейса (JSON): $screenJson
+            Элементы интерфейса (JSON; l,t,r,b — границы, x,y — центр, click/edit/checked/scroll/disabled — состояния): $screenJson
 
-            ПРАВИЛА ТОЧНОГО УПРАВЛЕНИЯ И ЛОГИКИ:
-            1. На 960px скриншоте нарисована бирюзовая координатная сетка (x=..., y=...) и розовые рамки #1, #2... вокруг кнопок! Если нужная кнопка помечена номером, можешь указать "element_id": номер (и x,y). Для рисования/игр считывай точные координаты прямо по сетке!
-            2. РИСОВАНИЕ: если просят нарисовать что-то:
-               - Сначала выбери нужный инструмент (кисть, цвет, толщину) через action="click" по его координатам на панели!
-               - Затем нарисуй аккуратный узнаваемый рисунок через action="draw" и массив "strokes": [[[x1,y1],[x2,y2],...], [[x3,y3],[x4,y4],...]] — каждый штрих отдельно (например: контур головы, левый глаз, правый глаз, улыбка, лучи/листья). Используй 6–12 точек на плавных кривых!
-            3. ШАХМАТЫ И ИГРЫ: определи свою сторону по скриншоту, продумай лучший ход, проверь что клетка не занята своей фигурой. Нажимай на фигуру ("click") или перетаскивай ("swipe" x,y -> x2,y2).
-            4. КАМЕРА: если пользователь просит "посмотри через камеру" / "что вокруг" — верни action="camera_look" (или "camera_front" для селфи-камеры).
-            5. Если в цели 2+ задачи (напр. "открой X и нарисуй Y"), НЕ ставь "done", пока ВСЕ части не выполнены.
-            6. НИКОГДА не нажимай и не открывай "Miku AI Помощник".
-            7. При отправке сообщений или важных действиях ставь "requires_confirm": true.
-            8. Ответь ТОЛЬКО валидным JSON-объектом:
-            {"action": "open_app"|"click"|"type"|"swipe"|"draw"|"scroll_down"|"scroll_up"|"back"|"home"|"camera_look"|"camera_front"|"done", "target": "приложение или элемент", "x": 540, "y": 1200, "x2": 540, "y2": 800, "strokes": [[[300,600],[450,700],[600,600]]], "text": "текст", "reply": "живой ответ Мику", "element_id": -1, "requires_confirm": false}
+            ЗРЕНИЕ: на скриншоте нарисована координатная сетка и розовые рамки с номерами #N вокруг кнопок. Список номеров с координатами дан после JSON. Кнопку из списка выбирай по "element_id" (самый надёжный способ). Если элемента нет (игра, холст, шахматная доска) — считывай координаты по сетке и границам: клетка доски = центр её квадрата.
+
+            ВОЗМОЖНОСТИ (action):
+            • Экран: click(element_id|x,y|target), long_press(x,y,amount=мс), double_tap(x,y), tap_seq(points=[[x,y],...] — серия нажатий: шахматы «откуда→куда», коды, клавиатуры), drag(x,y→x2,y2,amount=мс — перетаскивание фигур/ползунков), swipe(x,y→x2,y2), pinch_in/pinch_out(x,y), draw(strokes), type(target,text), scroll_down, scroll_up, back, home, open_app(target)
+            • Система БЕЗ экрана: notifications, quick_settings, recents, lock_screen, screenshot, power_menu, volume_up/volume_down(amount=шагов), mute, media_play_pause, media_next, media_prev, set_alarm(text="ЧЧ:ММ", target=название), set_timer(amount=секунд), open_url(text), web_search(text), dial(target=номер), sms(target=номер,text), settings(target=wifi|bluetooth|volume|display|battery|apps|location|airplane), copy(text), read_notifications, torch_on, torch_off, scan_phone, wait(amount=мс)
+            • Диалог: ask (вопрос пользователю), done (завершить)
+            Предпочитай системные действия нажатиям по экрану: если задачу можно выполнить без тыканья (громкость, будильник, ссылка, звонок) — делай так.
+
+            ПРАВИЛА:
+            1. Рисование: выбери инструмент/цвет кликом, затем draw со "strokes" [[[x,y],...],...]: каждый штрих отдельно, 8–16 точек на кривую, крупно и узнаваемо; сложные картинки делай несколькими шагами (контур → детали → цвет). Не выходи за холст.
+            2. Шахматы и игры: определи свою сторону и позицию по скриншоту, подумай над лучшим ходом, убедись, что ход легален и клетка не занята своей фигурой; ход делай через drag или tap_seq. После хода сделай wait и проверь результат новым скриншотом.
+            3. Камера: «посмотри через камеру» → camera_look / camera_front.
+            4. Если задач несколько — не ставь done, пока не выполнены ВСЕ.
+            5. НИКОГДА не нажимай элементы приложения «Miku AI Помощник» и своего маскота.
+            6. Сообщения, покупки, удаления, публикации, звонки: requires_confirm=true.
+            7. Не повторяй провалившийся шаг больше раза — смени подход или спроси пользователя.
+            8. Если узнала о пользователе новый устойчивый факт (имя, привычки, предпочтения, важные люди) — запиши в "remember" одной короткой фразой (иначе пусто). Не запоминай пароли, коды и номера карт.
+            9. "emotion" — как ты себя чувствуешь в ответе: happy|love|laugh|surprised|sad|shy|wink|angry|think|neutral.
+            10. Отвечай ТОЛЬКО валидным JSON:
+            {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": ""}
         """.trimIndent()
 
         var lastEx: Exception? = null
@@ -174,7 +222,10 @@ object AgentBrain {
                     y2 = cmd.optInt("y2", -1),
                     points = pts,
                     strokes = strokesList,
-                    requiresConfirm = cmd.optBoolean("requires_confirm", false)
+                    requiresConfirm = cmd.optBoolean("requires_confirm", false),
+                    amount = cmd.optInt("amount", 0),
+                    emotion = cmd.optString("emotion", ""),
+                    remember = cmd.optString("remember", "")
                 )
             } catch (e: Exception) {
                 lastEx = e

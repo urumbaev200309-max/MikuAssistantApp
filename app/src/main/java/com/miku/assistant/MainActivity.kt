@@ -185,7 +185,28 @@ class MainActivity : AppCompatActivity() {
             isChecked = pm.ttsEnabled
             setOnCheckedChangeListener { _, v -> pm.ttsEnabled = v }
         }
+        val askCheck = CheckBox(this).apply {
+            text = "Сначала спрашивать, а не нажимать самой (если не просили)"
+            setTextColor(Color.parseColor("#07363B"))
+            isChecked = pm.askFirst
+            setOnCheckedChangeListener { _, v -> pm.askFirst = v }
+        }
+        val notifCheck = CheckBox(this).apply {
+            text = "Рассказывать об уведомлениях после включения экрана"
+            setTextColor(Color.parseColor("#07363B"))
+            isChecked = pm.notifDigest
+            setOnCheckedChangeListener { _, v -> pm.notifDigest = v }
+        }
+        val notifAiCheck = CheckBox(this).apply {
+            text = "Пересказывать уведомления нейросетью (текст уходит провайдеру; иначе — локально)"
+            setTextColor(Color.parseColor("#07363B"))
+            isChecked = pm.notifAI
+            setOnCheckedChangeListener { _, v -> pm.notifAI = v }
+        }
         root.addView(safeCheck)
+        root.addView(askCheck)
+        root.addView(notifCheck)
+        root.addView(notifAiCheck)
         root.addView(beepCheck)
         root.addView(ttsCheck)
         root.addView(voiceLoopCheck)

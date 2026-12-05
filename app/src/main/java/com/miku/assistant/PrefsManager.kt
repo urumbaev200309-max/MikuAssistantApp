@@ -72,6 +72,33 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("save_miku_moments", false)
         set(v) = prefs.edit().putBoolean("save_miku_moments", v).apply()
 
+    // Сколько последних реплик диалога передавать модели (раньше было 6)
+    var contextTurns: Int
+        get() = prefs.getInt("context_turns", 40)
+        set(v) = prefs.edit().putInt("context_turns", v.coerceIn(6, 120)).apply()
+
+    // Не нажимать на экран по своей инициативе: сначала спросить
+    var askFirst: Boolean
+        get() = prefs.getBoolean("ask_first", true)
+        set(v) = prefs.edit().putBoolean("ask_first", v).apply()
+
+    // Дайджест уведомлений после разблокировки экрана
+    var notifDigest: Boolean
+        get() = prefs.getBoolean("notif_digest", true)
+        set(v) = prefs.edit().putBoolean("notif_digest", v).apply()
+
+    // Разрешить нейросети пересказывать уведомления (текст уходит выбранному провайдеру). Если выкл — только локальный пересказ.
+    var notifAI: Boolean
+        get() = prefs.getBoolean("notif_ai", true)
+        set(v) = prefs.edit().putBoolean("notif_ai", v).apply()
+
+    // Долгая память: короткие факты, которые Мику сама запоминает по ходу разговора
+    fun addFact(fact: String) {
+        val f = fact.trim().take(160)
+        if (f.isBlank() || userNotes.contains(f)) return
+        userNotes = (userNotes + "\n• " + f).trim().takeLast(2000)
+    }
+
     fun getHistory(): List<Pair<String, String>> {
         val raw = prefs.getString("chat_history", "[]") ?: "[]"
         val arr = JSONArray(raw)
@@ -86,7 +113,7 @@ class PrefsManager(context: Context) {
     fun appendHistory(role: String, text: String) {
         val list = getHistory().toMutableList()
         list.add(role to text)
-        val trimmed = list.takeLast(16)
+        val trimmed = list.takeLast(150)
         val arr = JSONArray()
         for ((r, t) in trimmed) {
             arr.put(JSONObject().put("role", r).put("text", t))
