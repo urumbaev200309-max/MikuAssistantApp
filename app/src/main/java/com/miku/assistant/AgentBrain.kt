@@ -9,6 +9,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 
+data class TouchStep(val t: String, val x: Int = 0, val y: Int = 0, val x2: Int = 0, val y2: Int = 0, val ms: Long = 0L, val fingers: List<List<Int>> = emptyList())
+
 data class AgentStep(
     val action: String,
     val elementId: Int = -1,
@@ -24,10 +26,19 @@ data class AgentStep(
     val requiresConfirm: Boolean = false,
     val amount: Int = 0,
     val emotion: String = "",
-    val remember: String = ""
+    val remember: String = "",
+    val steps: List<TouchStep> = emptyList(),
+    val realtime: Boolean = false,
+    val canvas: List<Int> = emptyList(),
+    val shapesJson: String = "",
+    val normalized: Boolean = false
 )
 
 object AgentBrain {
+    @Volatile private var activeConn: HttpURLConnection? = null
+    /** Мгновенно обрывает идущий запрос к нейросети (кнопка «Стоп»). */
+    fun cancelCurrent() { val c = activeConn; if (c != null) Thread { try { c.disconnect() } catch (_: Exception) {} }.start() }
+
 
     private fun tryOfflineCommand(userGoal: String): AgentStep? {
         val q = userGoal.trim().lowercase()
@@ -157,13 +168,14 @@ object AgentBrain {
             ЗРЕНИЕ: на скриншоте нарисована координатная сетка и розовые рамки с номерами #N вокруг кнопок. Список номеров с координатами дан после JSON. Кнопку из списка выбирай по "element_id" (самый надёжный способ). Если элемента нет (игра, холст, шахматная доска) — считывай координаты по сетке и границам: клетка доски = центр её квадрата.
 
             ВОЗМОЖНОСТИ (action):
+            • Мультитач и реальное время: sequence(steps=[{"t":"tap","x":0,"y":0},{"t":"swipe","x":0,"y":0,"x2":0,"y2":0,"ms":200},{"t":"hold","x":0,"y":0,"ms":500},{"t":"multi","f":[[x,y,x2,y2],[x,y,x2,y2]],"ms":250},{"t":"wait","ms":300}]) — до 40 касаний подряд БЕЗ повторного скриншота; "multi" — несколько пальцев одновременно (два больших пальца в игре, жесты). Для игр ставь "realtime": true — тогда следующий шаг придёт быстро и с лёгким скриншотом.
             • Экран: click(element_id|x,y|target), long_press(x,y,amount=мс), double_tap(x,y), tap_seq(points=[[x,y],...] — серия нажатий: шахматы «откуда→куда», коды, клавиатуры), drag(x,y→x2,y2,amount=мс — перетаскивание фигур/ползунков), swipe(x,y→x2,y2), pinch_in/pinch_out(x,y), draw(strokes), type(target,text), scroll_down, scroll_up, back, home, open_app(target)
             • Система БЕЗ экрана: notifications, quick_settings, recents, lock_screen, screenshot, power_menu, volume_up/volume_down(amount=шагов), mute, media_play_pause, media_next, media_prev, set_alarm(text="ЧЧ:ММ", target=название), set_timer(amount=секунд), open_url(text), web_search(text), dial(target=номер), sms(target=номер,text), settings(target=wifi|bluetooth|volume|display|battery|apps|location|airplane), copy(text), read_notifications, torch_on, torch_off, scan_phone, wait(amount=мс)
             • Диалог: ask (вопрос пользователю), done (завершить)
             Предпочитай системные действия нажатиям по экрану: если задачу можно выполнить без тыканья (громкость, будильник, ссылка, звонок) — делай так.
 
             ПРАВИЛА:
-            1. Рисование: выбери инструмент/цвет кликом, затем draw со "strokes" [[[x,y],...],...]: каждый штрих отдельно, 8–16 точек на кривую, крупно и узнаваемо; сложные картинки делай несколькими шагами (контур → детали → цвет). Не выходи за холст.
+            1. РИСОВАНИЕ (важно): сначала найди холст — границы белой/рабочей области (см. список «области экрана» и сетку) — и передай "canvas":[l,t,r,b] в пикселях экрана. Дальше рисуй в НОРМАЛИЗОВАННЫХ координатах 0..1000 внутри холста через "shapes" (x,y: 0..1000), "normalized":true. Фигуры: {"type":"circle","cx":500,"cy":500,"r":200,"fill":true}, ellipse(cx,cy,rx,ry), rect(x,y,w,h,fill), line(x,y,x2,y2), polyline/curve(pts=[[x,y],...] — curve сглаживается), polygon(pts, fill), bezier(pts из 4 точек), arc(cx,cy,rx,ry,a0,a1 градусы). "fill":true — аккуратная штриховка. Собирай рисунок из фигур: композиция по центру, пропорции, глаза/детали, гладкие контуры. Цвет/кисть выбирай кликом ДО рисования; каждый цвет — отдельный шаг draw. После рисования посмотри скриншот и поправь, если вышло криво.
             2. Шахматы и игры: определи свою сторону и позицию по скриншоту, подумай над лучшим ходом, убедись, что ход легален и клетка не занята своей фигурой; ход делай через drag или tap_seq. После хода сделай wait и проверь результат новым скриншотом.
             3. Камера: «посмотри через камеру» → camera_look / camera_front.
             4. Если задач несколько — не ставь done, пока не выполнены ВСЕ.
@@ -173,7 +185,7 @@ object AgentBrain {
             8. Если узнала о пользователе новый устойчивый факт (имя, привычки, предпочтения, важные люди) — запиши в "remember" одной короткой фразой (иначе пусто). Не запоминай пароли, коды и номера карт.
             9. "emotion" — как ты себя чувствуешь в ответе: happy|love|laugh|surprised|sad|shy|wink|angry|think|neutral.
             10. Отвечай ТОЛЬКО валидным JSON:
-            {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": ""}
+            {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": "", "steps": [], "realtime": false, "canvas": [l,t,r,b], "shapes": [], "normalized": false}
         """.trimIndent()
 
         var lastEx: Exception? = null
@@ -210,6 +222,16 @@ object AgentBrain {
                     }
                 }
 
+                val stepsL = mutableListOf<TouchStep>()
+                cmd.optJSONArray("steps")?.let { sa ->
+                    for (i in 0 until minOf(sa.length(), 40)) {
+                        val o = sa.optJSONObject(i) ?: continue
+                        val fl = mutableListOf<List<Int>>()
+                        o.optJSONArray("f")?.let { fa -> for (k in 0 until fa.length()) fa.optJSONArray(k)?.let { q -> fl.add((0 until q.length()).map { q.optInt(it) }) } }
+                        stepsL.add(TouchStep(o.optString("t", "tap"), o.optInt("x"), o.optInt("y"), o.optInt("x2"), o.optInt("y2"), o.optLong("ms", 0L), fl))
+                    }
+                }
+                val cv = cmd.optJSONArray("canvas")?.let { c -> if (c.length() == 4) (0 until 4).map { c.optInt(it) } else null } ?: emptyList()
                 return AgentStep(
                     action = cmd.optString("action", "done"),
                     elementId = cmd.optInt("element_id", -1),
@@ -225,7 +247,12 @@ object AgentBrain {
                     requiresConfirm = cmd.optBoolean("requires_confirm", false),
                     amount = cmd.optInt("amount", 0),
                     emotion = cmd.optString("emotion", ""),
-                    remember = cmd.optString("remember", "")
+                    remember = cmd.optString("remember", ""),
+                    steps = stepsL,
+                    realtime = cmd.optBoolean("realtime", false),
+                    canvas = cv,
+                    shapesJson = cmd.optJSONArray("shapes")?.toString().orEmpty(),
+                    normalized = cmd.optBoolean("normalized", false)
                 )
             } catch (e: Exception) {
                 lastEx = e
@@ -332,6 +359,8 @@ object AgentBrain {
             connectTimeout = 15000
             readTimeout = 35000
         }
+        activeConn = conn
+        try {
         OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
         val text = stream.bufferedReader().readText()
@@ -339,5 +368,6 @@ object AgentBrain {
             throw RuntimeException("HTTP ${conn.responseCode}: ${text.take(120)}")
         }
         return text
+        } finally { activeConn = null }
     }
 }

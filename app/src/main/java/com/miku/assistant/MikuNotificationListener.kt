@@ -22,6 +22,24 @@ object NotifStore {
     @Synchronized fun markShown() { for (i in items.indices) items[i] = items[i].copy(whileOff = false) }
     @Synchronized fun remove(key: String) { items.removeAll { it.key == key } }
 
+    /** Скриншот / запись экрана: вызывается из слушателя уведомлений и из спец. возможностей. */
+    @Volatile var onSystemEvent: ((String) -> Unit)? = null
+    @Volatile private var lastSys = 0L
+    fun classify(text: String): String? {
+        val l = text.lowercase()
+        return when {
+            listOf("запись экрана", "записывается экран", "screen record", "recording screen", "запись видео с экрана").any { it in l } -> "recording"
+            listOf("скриншот", "screenshot", "screen capture", "снимок экрана").any { it in l } -> "screenshot"
+            else -> null
+        }
+    }
+    fun fireSystem(kind: String) {
+        val n = System.currentTimeMillis()
+        if (n - lastSys < 4000L) return
+        lastSys = n
+        onSystemEvent?.invoke(kind)
+    }
+
     fun isEnabled(ctx: Context): Boolean =
         Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")?.contains(ctx.packageName) == true
 
@@ -34,6 +52,12 @@ class MikuNotificationListener : NotificationListenerService() {
         sbn ?: return
         if (sbn.packageName == packageName) return
         val n = sbn.notification ?: return
+        val pkgL = sbn.packageName.lowercase()
+        if (listOf("systemui", "screenshot", "screenrecord", "smartcapture", "capture").any { it in pkgL }) {
+            val ex0 = n.extras
+            NotifStore.classify((ex0.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()) + " " + (ex0.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()))?.let { NotifStore.fireSystem(it) }
+            return
+        }
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (sbn.isOngoing) return
         if (n.visibility == Notification.VISIBILITY_SECRET) return

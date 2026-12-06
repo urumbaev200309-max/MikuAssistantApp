@@ -9,6 +9,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
+import android.widget.ImageView
+import android.graphics.Typeface
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -21,6 +28,28 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
+
+    private var heroAnim: MikuAnimator? = null
+    private val refreshers = mutableListOf<() -> Unit>()
+
+    private val pickModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val txt = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val err = ModelPack.install(this, txt)
+            if (err == null) { Toast.makeText(this, "Модель «${ModelPack.name}» загружена! Мику уже в новом облике.", Toast.LENGTH_LONG).show(); refreshers.forEach { it() } }
+            else AlertDialog.Builder(this).setTitle("Не удалось загрузить модель").setMessage(err + "\n\nПодсказка: скопируй промпт для ИИ в этом разделе — он выдаст файл правильного формата.").setPositiveButton("Ок", null).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
+    private val saveTemplate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) try {
+            val txt = assets.open("sample_model.json").bufferedReader().use { it.readText() }
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(txt) }
+            Toast.makeText(this, "Шаблон сохранён. Отредактируй его или дай ИИ как пример!", Toast.LENGTH_LONG).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Не удалось сохранить", Toast.LENGTH_LONG).show() }
+    }
+
+    override fun onResume() { super.onResume(); heroAnim?.start(); refreshers.forEach { it() } }
+    override fun onPause() { super.onPause(); heroAnim?.stop() }
 
     private fun neonBox(fill: Int, stroke: Int, radius: Float = 28f): GradientDrawable {
         return GradientDrawable().apply {
@@ -52,8 +81,9 @@ class MainActivity : AppCompatActivity() {
         fun header(txt: String): TextView = TextView(this).apply {
             text = txt
             setTextColor(Color.parseColor("#07363B"))
-            textSize = 15f
-            setPadding(0, 24, 0, 8)
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4, 36, 0, 10)
         }
 
         fun styledInput(hintText: String, value: String): EditText = EditText(this).apply {
@@ -70,38 +100,46 @@ class MainActivity : AppCompatActivity() {
                 text = txt
                 isAllCaps = false
                 setTextColor(Color.WHITE)
-                background = neonBox(cardFill, borderColor, 42f)
-                setPadding(28, 18, 28, 18)
+                Ui.pressFx(this, borderColor, cardFill, borderColor, 42f)
+                setPadding(28, 22, 28, 22)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 10, 0, 0) }
+                ).apply { setMargins(0, 12, 0, 0) }
                 layoutParams = lp
-                setOnTouchListener { v, ev ->
-                    when (ev.action) {
-                        android.view.MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
-                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
-                            v.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
-                    }
-                    false
-                }
                 setOnClickListener { onClick(this) }
             }
         }
 
-        val title = TextView(this).apply {
-            text = "Miku Assistant 4.1"
-            setTextColor(Color.parseColor("#052B30"))
-            textSize = 24f
+        ModelPack.load(this)
+        val heroImg = ImageView(this).apply { setImageResource(R.drawable.miku_idle); scaleType = ImageView.ScaleType.FIT_CENTER }
+        heroAnim = MikuAnimator(heroImg).also { it.minFrameMs = 33L }
+        val heroText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply { text = "Miku Assistant 5.0"; setTextColor(Color.WHITE); textSize = 22f; typeface = Typeface.DEFAULT_BOLD })
+            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(Color.parseColor("#B8F5EE")); textSize = 12.5f; setPadding(0, 6, 0, 0) })
         }
-        val subtitle = TextView(this).apply {
-            text = "Чиби-компаньон, зрение и сканер телефона"
-            setTextColor(Color.parseColor("#0B3B40"))
-            textSize = 13f
-            setPadding(0, 4, 0, 16)
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = Ui.shape(Color.parseColor("#E6093538"), Color.parseColor("#6600E5CC"), 56f, 3)
+            setPadding(28, 24, 32, 24)
+            addView(heroImg, LinearLayout.LayoutParams(260, 260))
+            addView(heroText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 20 })
         }
-        root.addView(title)
-        root.addView(subtitle)
+        root.addView(hero)
+
+        // Статус разрешений (нажми, чтобы исправить)
+        root.addView(header("📊 Статус"))
+        fun statusBtn(label: String, ok: () -> Boolean, fix: () -> Unit) {
+            val b = neonBtn(label, teal) { fix() }
+            refreshers.add { b.text = (if (ok()) "✅ " else "⚠️ ") + label + (if (ok()) "" else " — нажми, чтобы включить") }
+            root.addView(b)
+        }
+        statusBtn("Поверх окон", { Settings.canDrawOverlays(this) }) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+        statusBtn("Спец. возможности (управление и зрение)", { AssistantAccessibilityService.instance != null }) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        statusBtn("Доступ к уведомлениям", { NotifStore.isEnabled(this) }) { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
+        statusBtn("API-ключ нейросети", { pm.apiKey.isNotBlank() }) { Toast.makeText(this, "Впиши ключ в разделе 1 ниже", Toast.LENGTH_SHORT).show() }
 
         // 1. API & Providers
         root.addView(header("1. Нейросеть и API"))
@@ -259,6 +297,59 @@ class MainActivity : AppCompatActivity() {
         root.addView(volBar)
         root.addView(spdLabel)
         root.addView(spdBar)
+
+        // Инструменты
+        root.addView(header("🧰 Инструменты"))
+        val presets = listOf(
+            "Весёлая и энергичная чиби-помощница Мику. Отвечает коротко, тепло, с юмором и эмодзи.",
+            "Спокойная и внимательная помощница. Говорит чётко и по делу, без лишней болтовни.",
+            "Нежная и заботливая подруга. Поддерживает, напоминает отдыхать, говорит мягко.",
+            "Саркастичная, но добрая Мику: шутит с иронией, но всегда помогает."
+        )
+        val presetNames = listOf("Весёлая", "Деловая", "Нежная", "Саркастичная")
+        var prIdx = 0
+        root.addView(neonBtn("🎭 Пресет характера: ${presetNames[0]}", pink) { btn ->
+            prIdx = (prIdx + 1) % presets.size
+            persInput.setText(presets[prIdx]); pm.personality = presets[prIdx]
+            btn.text = "🎭 Пресет характера: ${presetNames[prIdx]}"
+        })
+        val ctxLabel = TextView(this).apply { text = "Память диалога: ${pm.contextTurns} реплик"; setTextColor(Color.parseColor("#0D4A50")); setPadding(4, 16, 0, 0) }
+        val ctxBar = SeekBar(this).apply {
+            max = 114; progress = pm.contextTurns - 6
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) { pm.contextTurns = p + 6; ctxLabel.text = "Память диалога: ${p + 6} реплик" }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(ctxLabel); root.addView(ctxBar)
+        root.addView(neonBtn("🎬 Показать все анимации", teal) {
+            val svc = FloatingMascotService.instance
+            if (svc != null) { svc.demoAnimations(); Toast.makeText(this, "Смотри на Мику!", Toast.LENGTH_SHORT).show() }
+            else Toast.makeText(this, "Сначала вызови Мику на экран", Toast.LENGTH_SHORT).show()
+        })
+        root.addView(neonBtn("🧠 Что Мику обо мне помнит", teal) {
+            AlertDialog.Builder(this).setTitle("Долгая память")
+                .setMessage(pm.userNotes.ifBlank { "Пока пусто. Мику запоминает факты по ходу разговора." } + "\n\nРеплик в истории диалога: ${pm.getHistory().size}")
+                .setPositiveButton("Ок", null)
+                .setNegativeButton("Забыть всё") { _, _ -> pm.userNotes = ""; notesInput.setText(""); pm.clearHistory(); Toast.makeText(this, "Забыла!", Toast.LENGTH_SHORT).show() }.show()
+        })
+
+        // Своя модель
+        root.addView(header("🎨 Моя модель Мику"))
+        val modelStatus = TextView(this).apply { setTextColor(Color.parseColor("#0D4A50")); setPadding(4, 0, 0, 4) }
+        refreshers.add { modelStatus.text = if (ModelPack.active) "Сейчас: «${ModelPack.name}» (${ModelPack.frames.size} кадров)" else "Сейчас: стандартная Мику" }
+        root.addView(modelStatus)
+        root.addView(neonBtn("📥 Загрузить модель (.json)", pink) { pickModel.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("📋 Скопировать промпт для ИИ (Claude и др.)", teal) {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-model-prompt", ModelPack.AI_PROMPT))
+            Toast.makeText(this, "Промпт скопирован. Вставь его в чат с ИИ, опиши персонажа и сохрани ответ как .json", Toast.LENGTH_LONG).show()
+        })
+        root.addView(neonBtn("💾 Сохранить шаблон модели", teal) { saveTemplate.launch("my_miku_model.json") })
+        root.addView(neonBtn("♻ Вернуть стандартную Мику", Color.GRAY) {
+            ModelPack.reset(this); refreshers.forEach { it() }
+            Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
+        })
 
         // 4. Permissions & Launch
         root.addView(header("4. Разрешения и запуск"))

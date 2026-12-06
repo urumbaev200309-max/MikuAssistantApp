@@ -39,6 +39,7 @@ class MikuAnimator(private val view: ImageView) {
     private var overlayAnim: Anim? = null
     private var overlayEnd: (() -> Unit)? = null
     private val resCache = HashMap<String, Int>()
+    private var seenPack = 0
     private val tf = Tf()
     private val target = Tf()
 
@@ -103,6 +104,7 @@ class MikuAnimator(private val view: ImageView) {
     val isReacting: Boolean get() = overlayAnim != null
 
     private fun step(now: Long, dt: Float) {
+        if (seenPack != ModelPack.version) { seenPack = ModelPack.version; cur = Registry.get(cur.id); lastFrameIdx = -1 }
         if (startNs == 0L) startNs = now
         val a = overlayAnim ?: cur
         val t = ((now - startNs) / 1e9f) * a.speed * tempo
@@ -133,8 +135,12 @@ class MikuAnimator(private val view: ImageView) {
         if (idx != lastFrameIdx) {
             lastFrameIdx = idx
             val nm = a.frames[idx].name
-            val resId = resCache.getOrPut(nm) { view.resources.getIdentifier("miku_$nm", "drawable", view.context.packageName) }
-            if (resId != 0) view.setImageResource(resId)
+            if (ModelPack.active) {
+                ModelPack.drawableFor(view.context, nm)?.let { view.setImageDrawable(it) }
+            } else {
+                val resId = resCache.getOrPut(nm) { view.resources.getIdentifier("miku_$nm", "drawable", view.context.packageName) }
+                if (resId != 0) view.setImageResource(resId)
+            }
         }
         // процедурное движение
         target.dx = 0f; target.dy = 0f; target.rot = 0f; target.sx = 1f; target.sy = 1f
@@ -160,7 +166,7 @@ class MikuAnimator(private val view: ImageView) {
     object Registry {
         private val map = HashMap<String, Anim>()
         fun isLoop(id: String) = get(id).loop
-        fun get(id: String): Anim = map[id] ?: map["idle"]!!
+        fun get(id: String): Anim = ModelPack.anims[id] ?: map[id] ?: map["idle"]!!
         val ids: List<String> get() = map.keys.sorted()
         private fun fr(vararg p: Pair<String, Int>) = p.map { Fr(it.first, it.second.toLong()) }
         private fun s(t: Float, hz: Float, ph: Float = 0f) = sin(2f * PI.toFloat() * hz * t + ph)

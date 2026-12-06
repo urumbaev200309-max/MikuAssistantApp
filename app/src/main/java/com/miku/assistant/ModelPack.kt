@@ -1,0 +1,158 @@
+package com.miku.assistant
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.util.Base64
+import android.graphics.BitmapFactory
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * Пользовательская модель: один JSON-файл со спрайтами (пиксельные строки или PNG в base64) и анимациями.
+ * Формат описан в MODEL_FORMAT.md; AI_PROMPT можно отдать любой нейросети, чтобы она сгенерировала файл.
+ */
+object ModelPack {
+    @Volatile var version = 0
+    @Volatile var name: String? = null
+    @Volatile var frames: Map<String, Bitmap> = emptyMap()
+    @Volatile var anims: Map<String, MikuAnimator.Anim> = emptyMap()
+    private val drawables = HashMap<String, BitmapDrawable>()
+    val active: Boolean get() = frames.containsKey("idle")
+
+    private fun file(ctx: Context) = File(ctx.filesDir, "custom_model.json")
+
+    fun drawableFor(ctx: Context, frame: String): BitmapDrawable? {
+        val bmp = frames[frame] ?: frames["idle"] ?: return null
+        val key = if (frames.containsKey(frame)) frame else "idle"
+        return drawables.getOrPut(key) { BitmapDrawable(ctx.resources, bmp).apply { isFilterBitmap = false } }
+    }
+
+    /** Загружает сохранённую модель при старте. */
+    fun load(ctx: Context) {
+        val f = file(ctx)
+        if (!f.exists()) return
+        try { swap(parse(f.readText())) } catch (_: Exception) { reset(ctx) }
+    }
+
+    /** @return null — успех, иначе текст ошибки для пользователя. */
+    fun install(ctx: Context, json: String): String? {
+        if (json.length > 6_000_000) return "Файл слишком большой (максимум ~6 МБ)."
+        return try {
+            val parsed = parse(json)
+            file(ctx).writeText(json)
+            swap(parsed)
+            null
+        } catch (e: IllegalArgumentException) { e.message ?: "Неверный формат модели." }
+        catch (e: Exception) { "Не удалось прочитать файл: ${e.message?.take(80)}" }
+    }
+
+    fun reset(ctx: Context) {
+        file(ctx).delete()
+        swap(Parsed(null, emptyMap(), emptyMap()))
+    }
+
+    class Parsed(val name: String?, val frames: Map<String, Bitmap>, val anims: Map<String, MikuAnimator.Anim>)
+
+    private fun swap(p: Parsed) {
+        drawables.clear()
+        name = p.name; frames = p.frames; anims = p.anims
+        version++
+    }
+
+    private fun parse(json: String): Parsed {
+        val root = try { JSONObject(json) } catch (_: Exception) { throw IllegalArgumentException("Это не JSON-файл.") }
+        if (root.optString("format") != "miku-model") throw IllegalArgumentException("Нет поля \"format\": \"miku-model\".")
+        val fr = root.optJSONObject("frames") ?: throw IllegalArgumentException("Нет блока \"frames\".")
+        if (fr.length() > 150) throw IllegalArgumentException("Слишком много кадров (максимум 150).")
+        val scale = root.optInt("scale", 8).coerceIn(1, 16)
+        val pal = HashMap<Char, Int>()
+        root.optJSONObject("palette")?.let { pj ->
+            for (k in pj.keys()) if (k.length == 1) try { pal[k[0]] = Color.parseColor(pj.getString(k)) } catch (_: Exception) {
+                throw IllegalArgumentException("Неверный цвет в палитре: ${pj.optString(k)}")
+            }
+        }
+        val bitmaps = HashMap<String, Bitmap>()
+        for (key in fr.keys()) {
+            val v = fr.get(key)
+            bitmaps[key] = when {
+                v is JSONObject && v.has("png") -> {
+                    val bytes = try { Base64.decode(v.getString("png").substringAfter("base64,"), Base64.DEFAULT) } catch (_: Exception) { throw IllegalArgumentException("Кадр «$key»: плохой base64.") }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
+                        if (it.width > 1024 || it.height > 1024) throw IllegalArgumentException("Кадр «$key» больше 1024 px.")
+                    } ?: throw IllegalArgumentException("Кадр «$key»: не удалось прочитать PNG.")
+                }
+                v is org.json.JSONArray -> {
+                    val h = v.length()
+                    if (h == 0 || h > 128) throw IllegalArgumentException("Кадр «$key»: высота 1–128 строк.")
+                    val w = v.getString(0).length
+                    if (w == 0 || w > 128) throw IllegalArgumentException("Кадр «$key»: ширина 1–128.")
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    for (y in 0 until h) {
+                        val row = v.getString(y)
+                        for (x in 0 until w) {
+                            val ch = row.getOrElse(x) { '.' }
+                            bmp.setPixel(x, y, if (ch == '.' || ch == ' ') 0 else pal[ch] ?: throw IllegalArgumentException("Кадр «$key»: символа '$ch' нет в палитре."))
+                        }
+                    }
+                    Bitmap.createScaledBitmap(bmp, w * scale, h * scale, false)
+                }
+                else -> throw IllegalArgumentException("Кадр «$key»: нужен массив строк или {\"png\": \"...\"}.")
+            }
+        }
+        if (!bitmaps.containsKey("idle")) throw IllegalArgumentException("Обязателен кадр \"idle\".")
+        val anims = HashMap<String, MikuAnimator.Anim>()
+        root.optJSONObject("animations")?.let { aj ->
+            for (id in aj.keys()) {
+                val a = aj.getJSONObject(id)
+                val fa = a.optJSONArray("frames") ?: continue
+                val list = ArrayList<MikuAnimator.Fr>()
+                for (i in 0 until fa.length()) {
+                    val e = fa.getJSONArray(i)
+                    list.add(MikuAnimator.Fr(e.getString(0), e.optLong(1, 300L).coerceIn(30L, 5000L)))
+                }
+                if (list.isEmpty()) continue
+                val m = a.optJSONObject("motion") ?: JSONObject()
+                val bobY = m.optDouble("bobY", 0.0).toFloat(); val bobHz = m.optDouble("bobHz", 0.5).toFloat()
+                val rot = m.optDouble("rotate", 0.0).toFloat(); val rotHz = m.optDouble("rotateHz", 0.5).toFloat()
+                val swayX = m.optDouble("swayX", 0.0).toFloat(); val hop = m.optDouble("hop", 0.0).toFloat()
+                val hopHz = m.optDouble("hopHz", 1.0).toFloat(); val squash = m.optDouble("squash", 0.0).toFloat()
+                val tilt = m.optDouble("tilt", 0.0).toFloat()
+                val two = 2f * PI.toFloat()
+                anims[id] = MikuAnimator.Anim(id, list, a.optBoolean("loop", true), a.optDouble("speed", 1.0).toFloat().coerceIn(0.2f, 4f)) { t, o ->
+                    o.dy = -bobY * sin(two * bobHz * t) - hop * abs(sin(PI.toFloat() * hopHz * t))
+                    o.rot = rot * sin(two * rotHz * t) + tilt
+                    o.dx = swayX * sin(two * rotHz * t)
+                    o.sy = 1f + squash * sin(two * bobHz * t); o.sx = 1f - squash * sin(two * bobHz * t)
+                }
+            }
+        }
+        return Parsed(root.optString("name", "Моя модель").take(40), bitmaps, anims)
+    }
+
+    const val AI_PROMPT = """Создай файл модели для приложения Miku AI Помощник: один валидный JSON, без пояснений и без markdown — только JSON.
+Персонаж: <ОПИШИ СВОЕГО ПЕРСОНАЖА>. Стиль: пиксель-арт, 24x24 пикселя на кадр.
+
+Формат:
+{
+ "format": "miku-model", "version": 1, "name": "Имя",
+ "scale": 8,
+ "palette": {"1":"#000000","2":"#FFB74D","3":"#FFFFFF"},
+ "frames": {
+   "idle": ["........", "...11...", ...],   // КАЖДЫЙ кадр — массив строк одинаковой длины; '.' = прозрачный; символы — ключи палитры
+   "idle2": [...], "blink": [...], "talk1": [...], "talk2": [...], "walk1": [...], "walk2": [...],
+   "happy": [...], "think1": [...], "sleep": [...], "surprised": [...], "sad": [...], "love1": [...], "dance1": [...], "dance2": [...]
+ },
+ "animations": {
+   "idle":  {"loop": true,  "frames": [["idle",450],["idle2",350]], "motion": {"bobY":1.2,"bobHz":0.5,"squash":0.01}},
+   "walk":  {"loop": true,  "frames": [["walk1",130],["walk2",130]], "motion": {"bobY":2,"bobHz":4,"rotate":3,"rotateHz":2}},
+   "talk":  {"loop": true,  "frames": [["idle",100],["talk1",120],["talk2",120]]},
+   "think": {"loop": true,  "frames": [["think1",500]]}
+ }
+}
+Правила: обязателен кадр "idle". Все кадры одного размера (до 64x64). Имена анимаций, которые приложение использует: idle, blink, talk, walk, run, think, happy, hop, cheer, laugh, wave, dance, dance_fast, surprised, held, sleep, yawn, love, pet, shy, wink, sparkle, sad, angry. Если анимации нет — приложение само подвигает кадр "idle". motion (все поля необязательны): bobY, bobHz (покачивание), rotate, rotateHz (наклон), swayX (качание вбок), hop, hopHz (прыжки), squash (сжатие), tilt (постоянный наклон). Нарисуй минимум 10 кадров."""
+}

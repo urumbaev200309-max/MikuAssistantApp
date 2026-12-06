@@ -42,8 +42,14 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
+        val pl = pkg.lowercase()
+        if (listOf("systemui", "screenshot", "screenrecord", "smartcapture").any { it in pl }) {
+            val txt = event.text.joinToString(" ")
+            if (txt.isNotBlank()) NotifStore.classify(txt)?.let { NotifStore.fireSystem(it) }
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (pkg.isEmpty() || pkg == packageName || pkg.startsWith("com.android.systemui") || pkg.contains("inputmethod") || pkg.contains("keyboard")) return
         if (pkg != currentPkg) { currentPkg = pkg; onAppChanged?.invoke(pkg) }
     }
@@ -160,13 +166,13 @@ class AssistantAccessibilityService : AccessibilityService() {
                                     strokeWidth = 1.5f
                                     textSize = 18f
                                 }
-                                for (step in 1..3) {
-                                    val gx = (targetW * step / 4f)
-                                    val gy = (targetH * step / 4f)
+                                for (step in 1..7) {
+                                    val gx = (targetW * step / 8f)
+                                    val gy = (targetH * step / 8f)
                                     canvas.drawLine(gx, 0f, gx, targetH.toFloat(), gridPaint)
                                     canvas.drawLine(0f, gy, targetW.toFloat(), gy, gridPaint)
-                                    canvas.drawText("x=${(sw * step / 4).toInt()}", gx + 4f, 22f, gridPaint)
-                                    canvas.drawText("y=${(sh * step / 4).toInt()}", 6f, gy - 4f, gridPaint)
+                                    canvas.drawText("x=${(sw * step / 8).toInt()}", gx + 4f, 22f, gridPaint)
+                                    canvas.drawText("y=${(sh * step / 8).toInt()}", 6f, gy - 4f, gridPaint)
                                 }
 
                                 val boxPaint = Paint().apply {
@@ -184,11 +190,12 @@ class AssistantAccessibilityService : AccessibilityService() {
                                     isFakeBoldText = true
                                 }
                                 for ((id, rect, _) in boxes) {
-                                    val rx = rect.centerX() * sx
-                                    val ry = rect.centerY() * sy
-                                    canvas.drawRect(rx - 22f, ry - 14f, rx + 22f, ry + 14f, boxPaint)
-                                    canvas.drawRect(rx - 22f, ry - 30f, rx + 14f, ry - 14f, tagBg)
-                                    canvas.drawText("#$id", rx - 20f, ry - 17f, tagTxt)
+                                    val l0 = rect.left * sx; val t0 = rect.top * sy
+                                    canvas.drawRect(l0, t0, rect.right * sx, rect.bottom * sy, boxPaint)
+                                    canvas.drawRect(l0, t0 - 16f, l0 + 40f, t0, tagBg)
+                                    canvas.drawText("#$id", l0 + 2f, t0 - 3f, tagTxt)
+                                    val cxp = rect.centerX() * sx; val cyp = rect.centerY() * sy
+                                    canvas.drawCircle(cxp, cyp, 3f, boxPaint)
                                 }
 
                                 val baos = ByteArrayOutputStream()
@@ -212,7 +219,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         return resultB64 to elementsSummary
     }
 
-    fun captureScreenBase64(): String? {
+    fun captureScreenBase64(targetW: Int = 720): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         var resultB64: String? = null
         val latch = CountDownLatch(1)
@@ -227,7 +234,6 @@ class AssistantAccessibilityService : AccessibilityService() {
                             val bmp = Bitmap.wrapHardwareBuffer(hwBuf, screenshot.colorSpace)
                             if (bmp != null) {
                                 val soft = bmp.copy(Bitmap.Config.ARGB_8888, false)
-                                val targetW = 720
                                 val targetH = (soft.height * (targetW.toFloat() / soft.width)).toInt().coerceAtLeast(1)
                                 val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                                 val baos = ByteArrayOutputStream()
@@ -315,8 +321,88 @@ class AssistantAccessibilityService : AccessibilityService() {
         return Point(rect.centerX(), rect.centerY())
     }
 
-    fun tapAt(x: Int, y: Int): Boolean {
-        if (x <= 0 || y <= 0) return false
+    /** Притягивает точку к ближайшей кликабельной кнопке: тап не «мажет» по краю/пустому месту. */
+    fun snapToClickable(x: Int, y: Int): Point {
+        val root = getActiveAppRoot() ?: return Point(x, y)
+        val dm = resources.displayMetrics
+        val maxArea = dm.widthPixels.toLong() * dm.heightPixels * 22 / 100
+        val reach = 38f * dm.density
+        var inside: Rect? = null; var insideArea = Long.MAX_VALUE
+        var near: Rect? = null; var nearDist = Double.MAX_VALUE
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 18) return
+            if (n.isClickable && n.isEnabled && n.isVisibleToUser) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                val a = r.width().toLong() * r.height()
+                if (a in 100..maxArea) {
+                    if (r.contains(x, y)) { if (a < insideArea) { inside = Rect(r); insideArea = a } }
+                    else {
+                        val dist = Math.hypot((r.centerX() - x).toDouble(), (r.centerY() - y).toDouble())
+                        if (dist < reach && dist < nearDist) { near = Rect(r); nearDist = dist }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        walk(root, 0)
+        val pick = inside ?: near
+        return if (pick != null) Point(pick.centerX(), pick.centerY()) else Point(x, y)
+    }
+
+    /** Крупные области экрана (холст, игровое поле, WebView) — чтобы модель знала границы. */
+    fun largestAreas(): String {
+        val root = getActiveAppRoot() ?: return ""
+        val dm = resources.displayMetrics
+        val screenArea = dm.widthPixels.toLong() * dm.heightPixels
+        val found = ArrayList<Triple<Long, Rect, String>>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 18) return
+            val r = Rect(); n.getBoundsInScreen(r)
+            val a = r.width().toLong() * r.height()
+            if (a >= screenArea * 12 / 100 && a < screenArea * 98 / 100 && n.isVisibleToUser) found.add(Triple(a, Rect(r), n.className?.toString()?.substringAfterLast('.').orEmpty()))
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        walk(root, 0)
+        return found.sortedByDescending { it.first }.distinctBy { it.second.flattenToString() }.take(4)
+            .joinToString("; ") { "[${it.second.left},${it.second.top},${it.second.right},${it.second.bottom}] ${it.third}" }
+    }
+
+    fun runTouchSequence(steps: List<TouchStep>, cancelled: () -> Boolean): Int {
+        var n = 0
+        val t0 = System.currentTimeMillis()
+        for (s in steps.take(40)) {
+            if (cancelled() || System.currentTimeMillis() - t0 > 25000L) break
+            val ok = when (s.t) {
+                "tap" -> dispatchAndWait(strokeOf(listOf(s), 55L), 450L)
+                "hold" -> longPress(s.x, s.y, if (s.ms > 0) s.ms else 600L)
+                "swipe", "drag" -> dispatchAndWait(strokeOf(listOf(s), if (s.ms > 0) s.ms else 220L), 1200L)
+                "multi" -> {
+                    val g = GestureDescription.Builder()
+                    for (f in s.fingers.take(6)) {
+                        if (f.size < 2) continue
+                        val p = Path().apply { moveTo(f[0].toFloat(), f[1].toFloat()); if (f.size >= 4 && (f[2] > 0 || f[3] > 0)) lineTo(f[2].toFloat(), f[3].toFloat()) }
+                        g.addStroke(GestureDescription.StrokeDescription(p, 0, (if (s.ms > 0) s.ms else 250L).coerceIn(40L, 3000L)))
+                    }
+                    dispatchAndWait(g.build(), (s.ms.coerceAtLeast(250L)) + 500L)
+                }
+                "wait" -> { Thread.sleep(s.ms.coerceIn(30L, 3000L)); true }
+                else -> false
+            }
+            if (ok) n++
+            Thread.sleep(20)
+        }
+        return n
+    }
+
+    private fun strokeOf(l: List<TouchStep>, dur: Long): GestureDescription {
+        val s = l[0]
+        val p = Path().apply { moveTo(s.x.toFloat(), s.y.toFloat()); if (s.x2 > 0 || s.y2 > 0) lineTo(s.x2.toFloat(), s.y2.toFloat()) }
+        return GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, dur.coerceIn(30L, 3000L))).build()
+    }
+
+    fun tapAt(x0: Int, y0: Int): Boolean {
+        if (x0 <= 0 || y0 <= 0) return false
+        val sp = snapToClickable(x0, y0); val x = sp.x; val y = sp.y
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 65)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
@@ -345,10 +431,11 @@ class AssistantAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    fun drawStrokes(strokes: List<List<Pair<Int, Int>>>): Boolean {
+    fun drawStrokes(strokes: List<List<Pair<Int, Int>>>, cancelled: () -> Boolean = { false }): Boolean {
         if (strokes.isEmpty()) return false
         var anyOk = false
         for (pts in strokes) {
+            if (cancelled()) break
             if (pts.size < 2) continue
             val path = Path().apply {
                 moveTo(pts[0].first.toFloat(), pts[0].second.toFloat())
@@ -359,7 +446,9 @@ class AssistantAccessibilityService : AccessibilityService() {
                 }
                 lineTo(pts.last().first.toFloat(), pts.last().second.toFloat())
             }
-            val dur = (pts.size * 65L).coerceIn(220L, 1800L)
+            var len = 0.0
+            for (k in 1 until pts.size) len += Math.hypot((pts[k].first - pts[k - 1].first).toDouble(), (pts[k].second - pts[k - 1].second).toDouble())
+            val dur = (len / 1.15).toLong().coerceIn(160L, 2600L)
             val latch = CountDownLatch(1)
             val stroke = GestureDescription.StrokeDescription(path, 0, dur)
             val dispatched = dispatchGesture(
@@ -409,7 +498,8 @@ class AssistantAccessibilityService : AccessibilityService() {
         var ok = false
         for ((x, y) in points) {
             if (x <= 0 || y <= 0) continue
-            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val sp = snapToClickable(x, y)
+            val path = Path().apply { moveTo(sp.x.toFloat(), sp.y.toFloat()) }
             if (dispatchAndWait(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), 500)) ok = true
             Thread.sleep(gapMs)
         }

@@ -43,6 +43,9 @@ class FloatingMascotService : Service() {
     private lateinit var prefs: PrefsManager
     private lateinit var speaker: UndertaleSpeaker
     private lateinit var miku: MikuAnimator
+    companion object { @Volatile var instance: FloatingMascotService? = null }
+    @Volatile private var realtime = false
+    fun demoAnimations() { handler.post { runAnimDemo() } }
     private val basePx by lazy { (84 * resources.displayMetrics.density).toInt() }
     private val miniPx by lazy { (52 * resources.displayMetrics.density).toInt() }
     private fun curSize() = if (isMini) miniPx else basePx
@@ -298,6 +301,8 @@ class FloatingMascotService : Service() {
         mascotView = ImageView(this).apply {
             setImageResource(R.drawable.miku_happy)
         }
+        instance = this
+        ModelPack.load(this)
         miku = MikuAnimator(mascotView)
         miku.onTick = animTick
 
@@ -376,6 +381,7 @@ class FloatingMascotService : Service() {
         nextBlinkAt = System.currentTimeMillis() + 2500L
         miku.start()
         AssistantAccessibilityService.onAppChanged = { pkg -> handler.post { reactToApp(pkg) } }
+        NotifStore.onSystemEvent = { kind -> handler.post { reactToSystemEvent(kind) } }
         miku.react("surprised") { miku.react("wave") { updateAnim() } }
         handler.post(walkRunnable)
     }
@@ -407,7 +413,7 @@ class FloatingMascotService : Service() {
     }
 
     private fun walkToAndWait(targetX: Int, targetY: Int) {
-        if (targetX <= 0 || targetY <= 0) return
+        if (targetX <= 0 || targetY <= 0 || realtime) return
         val latch = CountDownLatch(1)
         val size = curSize()
         val destX = (targetX - size / 2).coerceAtLeast(0)
@@ -491,12 +497,12 @@ class FloatingMascotService : Service() {
     }
 
     private fun performUnblockedDrawStrokes(acc: AssistantAccessibilityService, strokes: List<List<Pair<Int, Int>>>): Boolean =
-        unblocked(50L, 160L) { acc.drawStrokes(strokes) }
+        unblocked(50L, 160L) { acc.drawStrokes(strokes) { cancelFlag.get() } }
 
     private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean =
         unblocked(50L, (pts.size * 75L).coerceIn(300L, 2300L)) { acc.drawPath(pts) }
 
-    private fun captureCleanAnnotated(acc: AssistantAccessibilityService?): Pair<String?, String> {
+    private fun captureCleanAnnotated(acc: AssistantAccessibilityService?, fast: Boolean = false): Pair<String?, String> {
         if (acc == null) return null to ""
         val latch = CountDownLatch(1)
         handler.post {
@@ -507,7 +513,7 @@ class FloatingMascotService : Service() {
         }
         latch.await()
         Thread.sleep(55)
-        val res = acc.captureAnnotatedScreenBase64()
+        val res = if (fast) (acc.captureScreenBase64(540) to "") else acc.captureAnnotatedScreenBase64()
         handler.post {
             mascotView.visibility = android.view.View.VISIBLE
             speechBubble?.visibility = android.view.View.VISIBLE
@@ -534,14 +540,13 @@ class FloatingMascotService : Service() {
                     textSize = 14f
                 }
                 val stopBtn = Button(this).apply {
-                    text = "⏹ Стоп текст"
+                    text = "⏹ Стоп"
                     setTextColor(pink)
                     setBackgroundColor(Color.TRANSPARENT)
                     textSize = 11f
                     setOnClickListener {
-                        stopTypingFlag.set(true)
-                        speaker.stopSpeaking()
-                        tv.text = fullText
+                        stopAll()
+                        tv.text = tv.text.toString() + " ⏹"
                     }
                 }
                 val closeBubble = Button(this).apply {
@@ -664,6 +669,7 @@ class FloatingMascotService : Service() {
     }
 
     private fun toggleConsolePanel() {
+        if (panelView == null && (isThinking || speaking)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
         if (panelView != null) {
             val closing = panelView
             panelView = null
@@ -703,19 +709,7 @@ class FloatingMascotService : Service() {
                 setPadding(16, 12, 16, 12)
                 minHeight = 0
                 minimumHeight = 0
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor(fillHex))
-                    setStroke(2, border)
-                    cornerRadius = 36f
-                }
-                setOnTouchListener { v, ev ->
-                    when (ev.action) {
-                        MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(85).start()
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                            v.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(android.view.animation.OvershootInterpolator(1.7f)).start()
-                    }
-                    false
-                }
+                Ui.pressFx(this, border, Color.parseColor(fillHex))
                 setOnClickListener { action() }
             }
         }
@@ -833,9 +827,7 @@ class FloatingMascotService : Service() {
             thread { showNotificationDigest(true) }
         }
         val btnStop = makeSoftBtn("⏹ Стоп", pink) {
-            cancelFlag.set(true)
-            speaker.stopSpeaking()
-            stopTypingFlag.set(true)
+            stopAll()
             showUndertaleSpeech("Остановлено!")
         }
         val btnHide = makeSoftBtn("✖ Убрать", Color.GRAY) { stopSelf() }
@@ -969,6 +961,8 @@ class FloatingMascotService : Service() {
     }
 
     private fun executeGoal(goal: String) {
+        cancelFlag.set(false)
+        realtime = false
         prefs.appendHistory("Вы", goal)
         isThinking = true
         updateAnim()
@@ -980,7 +974,7 @@ class FloatingMascotService : Service() {
                 val acc = AssistantAccessibilityService.instance
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                val maxSteps = if (prefs.workMode == "agent") 20 else 1
+                val maxSteps = if (prefs.workMode == "agent") 30 else 1
 
                 val sw = resources.displayMetrics.widthPixels
                 val sh = resources.displayMetrics.heightPixels
@@ -988,8 +982,11 @@ class FloatingMascotService : Service() {
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
                     val screen = acc?.dumpScreenElements() ?: "[]"
-                    val (screenB64, btnList) = captureCleanAnnotated(acc)
+                    val (screenB64, btnList0) = captureCleanAnnotated(acc, realtime)
+                    val btnList = if (realtime || acc == null) btnList0 else btnList0 + " | Области экрана: " + acc.largestAreas()
                     val step = AgentBrain.decideNextStep(prefs, goal, screen + "\nПронумерованные кнопки: " + btnList, screenB64, sw, sh, stepHistory, clip, envInfo())
+                    if (cancelFlag.get()) break
+                    realtime = step.realtime
                     if (step.remember.isNotBlank()) prefs.addFact(step.remember)
                     if (step.emotion.isNotBlank()) playEmotion(step.emotion)
 
@@ -1102,8 +1099,18 @@ class FloatingMascotService : Service() {
                             prefs.appendHistory("Мику", ans)
                             break
                         }
+                        "sequence", "multi_touch" -> {
+                            if (step.steps.isNotEmpty()) unblocked(40L, 100L) { acc.runTouchSequence(step.steps) { cancelFlag.get() } > 0 } else false
+                        }
                         "draw" -> {
-                            if (step.strokes.isNotEmpty()) {
+                            val cv = if (step.canvas.size == 4) DrawCompiler.Canvas(step.canvas[0], step.canvas[1], step.canvas[2], step.canvas[3]) else DrawCompiler.Canvas(0, 0, sw, sh)
+                            val compiled = if (step.shapesJson.isNotBlank() || step.normalized)
+                                DrawCompiler.compile(cv, if (step.shapesJson.isNotBlank()) org.json.JSONArray(step.shapesJson) else null, step.strokes, step.normalized)
+                            else step.strokes
+                            if (compiled.isNotEmpty() && (step.shapesJson.isNotBlank() || step.normalized)) {
+                                walkToAndWait(compiled[0][0].first, compiled[0][0].second)
+                                performUnblockedDrawStrokes(acc, compiled)
+                            } else if (step.strokes.isNotEmpty()) {
                                 val first = step.strokes[0][0]
                                 walkToAndWait(first.first, first.second)
                                 performUnblockedDrawStrokes(acc, step.strokes)
@@ -1127,7 +1134,7 @@ class FloatingMascotService : Service() {
                         "home" -> acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                         else -> false
                     }
-                    Thread.sleep(if (step.action == "open_app") 1100 else 500)
+                    Thread.sleep(if (step.action == "open_app") 1100 else if (realtime) 120 else 500)
                     val screenAfter = acc.dumpScreenElements()
                     val foregroundAfter = acc.foregroundPackageName()
                     val stateChanged = screenAfter != screen || foregroundAfter != foregroundBefore
@@ -1145,7 +1152,7 @@ class FloatingMascotService : Service() {
                     }
                 }
             } catch (_: Exception) {
-                showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
+                if (!cancelFlag.get()) showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
             } finally {
                 handler.postDelayed({
                     isThinking = false
@@ -1153,6 +1160,39 @@ class FloatingMascotService : Service() {
                 }, 1400)
             }
         }
+    }
+
+    /** Мгновенная остановка: речь, печать, запрос к нейросети, шаги агента. */
+    private fun stopAll() {
+        cancelFlag.set(true)
+        stopTypingFlag.set(true)
+        realtime = false
+        speaker.stopSpeaking()
+        AgentBrain.cancelCurrent()
+        onMain {
+            speaking = false; isThinking = false; agentMoving = false; funAnim = null
+            miku.react("blink") { updateAnim() }
+            updateAnim()
+        }
+    }
+
+    private fun reactToSystemEvent(kind: String) {
+        val woke = isSleeping
+        if (isSleeping) { isSleeping = false; lastInteractTime = System.currentTimeMillis(); miku.play("idle", true) }
+        if (isThinking || agentMoving) return
+        val say = when (kind) {
+            "screenshot" -> {
+                playFun("surprised", 0)
+                handler.postDelayed({ playFun("wink", 0) }, 900)
+                listOf("Щёлк! Скриншот 📸 Что-то интересное?", "Ой, ты сфоткал экран! Я успела сделать лицо получше!", "Скриншот сохранён… надеюсь, я хорошо вышла!").random()
+            }
+            "recording" -> {
+                playFun("sparkle", 3500)
+                listOf("Запись пошла! 🎬 Я постараюсь не мешать.", "Идёт запись экрана — буду вести себя прилично!", "Камера, мотор! Я готова, если что.").random()
+            }
+            else -> return
+        }
+        showUndertaleSpeech(if (woke) "Ох, проснулась от щелчка! $say" else say)
     }
 
     private fun playEmotion(e: String) {
@@ -1257,6 +1297,8 @@ class FloatingMascotService : Service() {
         handler.removeCallbacks(walkRunnable)
         miku.stop()
         AssistantAccessibilityService.onAppChanged = null
+        NotifStore.onSystemEvent = null
+        instance = null
         speaker.shutdown()
         speechRecognizer?.destroy()
         panelView?.let { windowManager.removeView(it) }
