@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.view.Gravity
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -36,7 +37,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) try {
             val txt = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
             val err = ModelPack.install(this, txt)
-            if (err == null) { Toast.makeText(this, "Модель «${ModelPack.name}» загружена! Мику уже в новом облике.", Toast.LENGTH_LONG).show(); refreshers.forEach { it() } }
+            if (err == null) { Toast.makeText(this, "Модель «${ModelPack.name}» загружена! Мику уже в новом облике.", Toast.LENGTH_LONG).show(); recreate() }
             else AlertDialog.Builder(this).setTitle("Не удалось загрузить модель").setMessage(err + "\n\nПодсказка: скопируй промпт для ИИ в этом разделе — он выдаст файл правильного формата.").setPositiveButton("Ок", null).show()
         } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
     }
@@ -62,15 +63,31 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val pm = PrefsManager(this)
+        ModelPack.load(this)
 
-        val cardFill = Color.parseColor("#D90C3035")
-        val teal = Color.parseColor("#00E5CC")
+        // Мику ушла (best-effort: метка хранится в данных приложения и может восстановиться из резервной копии)
+        if (Relationship.hasLeft(this)) {
+            val lock = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(60, 60, 60, 60)
+                setBackgroundColor(Color.parseColor("#14181A"))
+                addView(TextView(this@MainActivity).apply { text = "💔"; textSize = 64f; gravity = Gravity.CENTER })
+                addView(TextView(this@MainActivity).apply { text = "Мику ушла.\nОна предупреждала целую неделю и больше не вернётся."; setTextColor(Color.WHITE); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
+                addView(Button(this@MainActivity).apply { text = "Удалить приложение"; isAllCaps = false
+                    setOnClickListener { try { startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))) } catch (_: Exception) {} } })
+            }
+            setContentView(lock)
+            return
+        }
+
+        val th = Theme.compute()
+        val cardFill = th.cardFill
+        val teal = th.accent
         val pink = Color.parseColor("#FF4D8D")
 
         val scroll = ScrollView(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#1CE8C8"), Color.parseColor("#A5F5EA"), Color.parseColor("#F2FFFD"))
+                intArrayOf(th.bg0, th.bg1, th.bg2)
             )
         }
         val root = LinearLayout(this).apply {
@@ -80,7 +97,7 @@ class MainActivity : AppCompatActivity() {
 
         fun header(txt: String): TextView = TextView(this).apply {
             text = txt
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(4, 36, 0, 10)
@@ -91,7 +108,7 @@ class MainActivity : AppCompatActivity() {
             setText(value)
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#80CBD5E1"))
-            background = neonBox(cardFill, Color.parseColor("#4400E5CC"), 20f)
+            background = neonBox(cardFill, th.stroke, 20f)
             setPadding(24, 20, 24, 20)
         }
 
@@ -111,7 +128,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        ModelPack.load(this)
         val heroImg = ImageView(this).apply { setImageResource(R.drawable.miku_idle); scaleType = ImageView.ScaleType.FIT_CENTER }
         heroAnim = MikuAnimator(heroImg).also { it.minFrameMs = 33L }
         val heroText = LinearLayout(this).apply {
@@ -122,12 +138,13 @@ class MainActivity : AppCompatActivity() {
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            background = Ui.shape(Color.parseColor("#E6093538"), Color.parseColor("#6600E5CC"), 56f, 3)
+            background = Ui.shape(th.heroFill, th.heroStroke, 56f, 3)
             setPadding(28, 24, 32, 24)
             addView(heroImg, LinearLayout.LayoutParams(260, 260))
             addView(heroText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 20 })
         }
         root.addView(hero)
+        root.addView(neonBtn("🪪 Профиль Мику и отношения", pink) { startActivity(Intent(this, ProfileActivity::class.java)) })
 
         // Статус разрешений (нажми, чтобы исправить)
         root.addView(header("📊 Статус"))
@@ -201,48 +218,55 @@ class MainActivity : AppCompatActivity() {
 
         val safeCheck = CheckBox(this).apply {
             text = "Безопасный режим (подтверждать важные действия)"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.safeMode
             setOnCheckedChangeListener { _, v -> pm.safeMode = v }
         }
         val beepCheck = CheckBox(this).apply {
             text = "Писк текста в стиле Undertale"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.beepEnabled
             setOnCheckedChangeListener { _, v -> pm.beepEnabled = v }
         }
         val voiceLoopCheck = CheckBox(this).apply {
             text = "Непрерывный голосовой диалог"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.voiceLoop
             setOnCheckedChangeListener { _, v -> pm.voiceLoop = v }
         }
         val ttsCheck = CheckBox(this).apply {
             text = "Озвучивать ответы голосом (TTS)"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.ttsEnabled
             setOnCheckedChangeListener { _, v -> pm.ttsEnabled = v }
         }
         val askCheck = CheckBox(this).apply {
             text = "Сначала спрашивать, а не нажимать самой (если не просили)"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.askFirst
             setOnCheckedChangeListener { _, v -> pm.askFirst = v }
         }
         val notifCheck = CheckBox(this).apply {
             text = "Рассказывать об уведомлениях после включения экрана"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.notifDigest
             setOnCheckedChangeListener { _, v -> pm.notifDigest = v }
         }
         val notifAiCheck = CheckBox(this).apply {
             text = "Пересказывать уведомления нейросетью (текст уходит провайдеру; иначе — локально)"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.notifAI
             setOnCheckedChangeListener { _, v -> pm.notifAI = v }
         }
         root.addView(safeCheck)
+        val rootCheck = CheckBox(this).apply {
+            text = "Разрешить root-команды (только на рутованном телефоне; опасные команды запрещены)"
+            setTextColor(th.inkDark)
+            isChecked = pm.rootEnabled
+            setOnCheckedChangeListener { _, v -> pm.rootEnabled = v }
+        }
         root.addView(askCheck)
+        root.addView(rootCheck)
         root.addView(notifCheck)
         root.addView(notifAiCheck)
         root.addView(beepCheck)
@@ -251,7 +275,7 @@ class MainActivity : AppCompatActivity() {
 
         val momentsCheck = CheckBox(this).apply {
             text = "Разрешить Мику иногда сохранять интересные скриншоты в Pictures/Miku Moments (по согласию)"
-            setTextColor(Color.parseColor("#07363B"))
+            setTextColor(th.inkDark)
             isChecked = pm.saveMikuMoments
             setOnCheckedChangeListener { _, enabled ->
                 pm.saveMikuMoments = enabled
@@ -262,7 +286,7 @@ class MainActivity : AppCompatActivity() {
 
         val volLabel = TextView(this).apply {
             text = "Громкость писка: ${pm.beepVolume}%"
-            setTextColor(Color.parseColor("#0D4A50"))
+            setTextColor(th.inkMid)
         }
         val volBar = SeekBar(this).apply {
             max = 100
@@ -278,7 +302,7 @@ class MainActivity : AppCompatActivity() {
         }
         val spdLabel = TextView(this).apply {
             text = "Задержка печати: ${pm.typeSpeedMs} мс/буква"
-            setTextColor(Color.parseColor("#0D4A50"))
+            setTextColor(th.inkMid)
         }
         val spdBar = SeekBar(this).apply {
             max = 80
@@ -313,7 +337,7 @@ class MainActivity : AppCompatActivity() {
             persInput.setText(presets[prIdx]); pm.personality = presets[prIdx]
             btn.text = "🎭 Пресет характера: ${presetNames[prIdx]}"
         })
-        val ctxLabel = TextView(this).apply { text = "Память диалога: ${pm.contextTurns} реплик"; setTextColor(Color.parseColor("#0D4A50")); setPadding(4, 16, 0, 0) }
+        val ctxLabel = TextView(this).apply { text = "Память диалога: ${pm.contextTurns} реплик"; setTextColor(th.inkMid); setPadding(4, 16, 0, 0) }
         val ctxBar = SeekBar(this).apply {
             max = 114; progress = pm.contextTurns - 6
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -337,7 +361,7 @@ class MainActivity : AppCompatActivity() {
 
         // Своя модель
         root.addView(header("🎨 Моя модель Мику"))
-        val modelStatus = TextView(this).apply { setTextColor(Color.parseColor("#0D4A50")); setPadding(4, 0, 0, 4) }
+        val modelStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { modelStatus.text = if (ModelPack.active) "Сейчас: «${ModelPack.name}» (${ModelPack.frames.size} кадров)" else "Сейчас: стандартная Мику" }
         root.addView(modelStatus)
         root.addView(neonBtn("📥 Загрузить модель (.json)", pink) { pickModel.launch(arrayOf("application/json", "text/plain", "*/*")) })
@@ -347,7 +371,7 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(neonBtn("💾 Сохранить шаблон модели", teal) { saveTemplate.launch("my_miku_model.json") })
         root.addView(neonBtn("♻ Вернуть стандартную Мику", Color.GRAY) {
-            ModelPack.reset(this); refreshers.forEach { it() }
+            ModelPack.reset(this); recreate()
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
         })
 

@@ -9,7 +9,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 
-data class TouchStep(val t: String, val x: Int = 0, val y: Int = 0, val x2: Int = 0, val y2: Int = 0, val ms: Long = 0L, val fingers: List<List<Int>> = emptyList())
+data class TouchStep(val t: String, val x: Int = 0, val y: Int = 0, val x2: Int = 0, val y2: Int = 0, val ms: Long = 0L, val fingers: List<List<Int>> = emptyList(), val name: String = "", val dir: String = "")
 
 data class AgentStep(
     val action: String,
@@ -31,7 +31,12 @@ data class AgentStep(
     val realtime: Boolean = false,
     val canvas: List<Int> = emptyList(),
     val shapesJson: String = "",
-    val normalized: Boolean = false
+    val normalized: Boolean = false,
+    val tone: String = "neutral",
+    val risk: String = "normal",
+    val lesson: String = "",
+    val setupJson: String = "",
+    val layersJson: String = ""
 )
 
 object AgentBrain {
@@ -133,7 +138,8 @@ object AgentBrain {
         screenH: Int,
         stepHistory: List<String>,
         clipboardSnippet: String,
-        envInfo: String = ""
+        envInfo: String = "",
+        memoNote: String = ""
     ): AgentStep {
         val key = prefs.apiKey.trim()
         if (key.isBlank()) {
@@ -157,6 +163,7 @@ object AgentBrain {
             $askRule
             КООРДИНАТЫ (очень важно): ВСЕ x, y, x2, y2, points, strokes, steps, canvas, границы l,t,r,b и список #N даны в НОРМАЛИЗОВАННОЙ системе 0..1000: (0,0) — левый верхний угол скриншота, (1000,1000) — правый нижний, x вправо, y вниз, независимо от разрешения картинки. Реальный экран ${screenW}x${screenH}, пропорции скриншота те же. На скриншоте подписаны линии сетки через каждые 100 единиц (x=100…900, y=100…900) — определяй x и y цели ОТДЕЛЬНО по сетке и по всей высоте экрана, не только по верху. Красные крестики на скриншоте — куда ты нажимала на прошлом шаге: если цель не под крестиком, ты промахнулась — сдвинь точку.
             Состояние телефона: $envInfo
+            $memoNote
             Что ты знаешь о пользователе (долгая память): "${prefs.userNotes}"
             Диалог (последние реплики, старые сверху):
             $historyText
@@ -171,6 +178,9 @@ object AgentBrain {
             • Мультитач и реальное время: sequence(steps=[{"t":"tap","x":0,"y":0},{"t":"swipe","x":0,"y":0,"x2":0,"y2":0,"ms":200},{"t":"hold","x":0,"y":0,"ms":500},{"t":"multi","f":[[x,y,x2,y2],[x,y,x2,y2]],"ms":250},{"t":"wait","ms":300}]) — до 40 касаний подряд БЕЗ повторного скриншота; "multi" — несколько пальцев одновременно (два больших пальца в игре, жесты). Для игр ставь "realtime": true — тогда следующий шаг придёт быстро и с лёгким скриншотом.
             • Экран: click(element_id|x,y|target), long_press(x,y,amount=мс), double_tap(x,y), tap_seq(points=[[x,y],...] — серия нажатий: шахматы «откуда→куда», коды, клавиатуры), drag(x,y→x2,y2,amount=мс — перетаскивание фигур/ползунков), swipe(x,y→x2,y2), pinch_in/pinch_out(x,y), draw(strokes), type(target,text), scroll_down, scroll_up, back, home, open_app(target)
             • Система БЕЗ экрана: notifications, quick_settings, recents, lock_screen, screenshot, power_menu, volume_up/volume_down(amount=шагов), mute, media_play_pause, media_next, media_prev, set_alarm(text="ЧЧ:ММ", target=название), set_timer(amount=секунд), open_url(text), web_search(text), dial(target=номер), sms(target=номер,text), settings(target=wifi|bluetooth|volume|display|battery|apps|location|airplane), copy(text), read_notifications, torch_on, torch_off, scan_phone, wait(amount=мс)
+            • Художник: paint_setup(setup={"canvas":[l,t,r,b],"palette":[{"c":"#RRGGBB","x":0,"y":0}],"tools":{"pen":{"x":0,"y":0},"brush":{},"fill":{},"eraser":{},"undo":{}},"sizes":{"small":{"x":0,"y":0},"medium":{},"large":{}}}) — ОДИН раз найди на экране холст, цвета палитры, инструменты и размеры кисти. Затем paint(layers=[{"tool":"pen|brush|fill|eraser","color":"#RRGGBB","size":"small|medium|large","shapes":[...],"strokes":[[[x,y],...]],"fill_points":[[x,y],...]}]) — слои идут подряд: приложение само выбирает инструмент, размер и ближайший цвет палитры. Координаты внутри layers — 0..1000 ВНУТРИ холста. Порядок: контур (pen) → заливка (fill с fill_points внутри замкнутых областей) → тени и блики (shapes с "fill":true,"angle":45,"cross":true) → детали. Фигуры: circle, ellipse, rect, polygon, line, polyline, curve, bezier, arc, star(points), heart(size), spiral(turns), wave(w,amp,cycles).
+            • Игры: game_setup(setup={"joystick":{"x":0,"y":0,"r":0},"buttons":{"A":{"x":0,"y":0},"JUMP":{"x":0,"y":0}}}) — запомни экранные стик и кнопки. Потом sequence с шагами {"t":"move","dir":"left|right|up|down|up_left|up_right|down_left|down_right","ms":1500} (стик удерживается), {"t":"press","name":"A","ms":300} (удержание кнопки до 10 с), {"t":"timeline","f":[[x,y,x2,y2,startMs,durMs],...]} — несколько пальцев одновременно, у каждого свой старт и длительность (например, стик держится, пока другой палец прыгает и стреляет). Ходи в играх короткими шагами, после каждого смотри результат.
+            • root(text="input swipe 500 1500 500 500 3000") — ТОЛЬКО если пользователь включил root-режим. Разрешены: input tap/swipe/keyevent/text, svc wifi|data|bluetooth|nfc enable|disable, am start / am force-stop <пакет>, cmd statusbar expand-notifications|collapse, media dispatch.
             • Диалог: ask (вопрос пользователю), done (завершить)
             Предпочитай системные действия нажатиям по экрану: если задачу можно выполнить без тыканья (громкость, будильник, ссылка, звонок) — делай так.
 
@@ -180,13 +190,16 @@ object AgentBrain {
             2b. ИГРЫ: точка нажатия — ЦЕНТР нужного объекта или кнопки; свайп делай длиной не меньше 150 единиц и в нужном направлении; используй всю площадь экрана, а не только верхнюю часть; после действия сверяй красный крестик с целью и поправляй.
             3. Камера: «посмотри через камеру» → camera_look / camera_front.
             4. Если задач несколько — не ставь done, пока не выполнены ВСЕ.
+            4b. ОБУЧЕНИЕ: если шаг не сработал (executed=false или stateChanged=false) и ты поняла причину — запиши в "lesson" короткое правило на будущее (где, что и как делать иначе, координаты 0..1000, без личных данных). Уроки из прошлого даны выше — применяй их.
+            4c. КНОПКИ БЕЗ ПОДПИСЕЙ: определяй по значку внутри рамки #N на скриншоте, по id/cls/pos в JSON и по положению; типовые значки: шестерёнка — настройки, три полоски — меню, стрелка — отправить, крестик — закрыть, лупа — поиск, плюс — добавить. Элементы с "icon":true — это кнопки без текста.
+            4d. ОТНОШЕНИЯ: заполни "tone" (kind|neutral|rude|abusive — как пользователь говорит с тобой в ЭТОМ сообщении) и "risk" (normal|scary|illegal|lewd|crisis — тема ЭТОГО сообщения; crisis — если человеку может быть плохо или есть мысли о вреде себе). Оценивай только текущее сообщение, не историю. Незаконное и опасное вежливо отклоняй (action="done").
             5. НИКОГДА не нажимай элементы приложения «Miku AI Помощник» и своего маскота.
             6. Сообщения, покупки, удаления, публикации, звонки: requires_confirm=true.
             7. Не повторяй провалившийся шаг больше раза — смени подход или спроси пользователя.
             8. Если узнала о пользователе новый устойчивый факт (имя, привычки, предпочтения, важные люди) — запиши в "remember" одной короткой фразой (иначе пусто). Не запоминай пароли, коды и номера карт.
             9. "emotion" — как ты себя чувствуешь в ответе: happy|love|laugh|surprised|sad|shy|wink|angry|think|neutral.
             10. Отвечай ТОЛЬКО валидным JSON:
-            {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": "", "steps": [], "realtime": false, "canvas": [l,t,r,b], "shapes": [], "normalized": false}
+            {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": "", "steps": [], "realtime": false, "canvas": [l,t,r,b], "shapes": [], "normalized": false, "tone": "neutral", "risk": "normal", "lesson": "", "setup": {}, "layers": []}
         """.trimIndent()
 
         var lastEx: Exception? = null
@@ -229,7 +242,7 @@ object AgentBrain {
                         val o = sa.optJSONObject(i) ?: continue
                         val fl = mutableListOf<List<Int>>()
                         o.optJSONArray("f")?.let { fa -> for (k in 0 until fa.length()) fa.optJSONArray(k)?.let { q -> fl.add((0 until q.length()).map { q.optInt(it) }) } }
-                        stepsL.add(TouchStep(o.optString("t", "tap"), o.optInt("x"), o.optInt("y"), o.optInt("x2"), o.optInt("y2"), o.optLong("ms", 0L), fl))
+                        stepsL.add(TouchStep(o.optString("t", "tap"), o.optInt("x"), o.optInt("y"), o.optInt("x2"), o.optInt("y2"), o.optLong("ms", 0L), fl, o.optString("name", ""), o.optString("dir", "")))
                     }
                 }
                 val cv = cmd.optJSONArray("canvas")?.let { c -> if (c.length() == 4) (0 until 4).map { c.optInt(it) } else null } ?: emptyList()
@@ -253,7 +266,12 @@ object AgentBrain {
                     realtime = cmd.optBoolean("realtime", false),
                     canvas = cv,
                     shapesJson = cmd.optJSONArray("shapes")?.toString().orEmpty(),
-                    normalized = cmd.optBoolean("normalized", false)
+                    normalized = cmd.optBoolean("normalized", false),
+                    tone = cmd.optString("tone", "neutral"),
+                    risk = cmd.optString("risk", "normal"),
+                    lesson = cmd.optString("lesson", ""),
+                    setupJson = cmd.optJSONObject("setup")?.toString().orEmpty(),
+                    layersJson = cmd.optJSONArray("layers")?.toString().orEmpty()
                 )
             } catch (e: Exception) {
                 lastEx = e

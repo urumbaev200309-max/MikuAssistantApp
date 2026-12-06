@@ -19,7 +19,7 @@ object PhoneControl {
         "notifications", "quick_settings", "recents", "lock_screen", "screenshot", "power_menu",
         "volume_up", "volume_down", "mute", "media_play_pause", "media_next", "media_prev",
         "set_alarm", "set_timer", "open_url", "web_search", "dial", "sms", "settings", "copy",
-        "read_notifications", "wait"
+        "read_notifications", "wait", "root", "paint_setup", "game_setup"
     )
 
     private fun launch(ctx: Context, i: Intent): Boolean = try {

@@ -45,6 +45,7 @@ class FloatingMascotService : Service() {
     private lateinit var miku: MikuAnimator
     companion object { @Volatile var instance: FloatingMascotService? = null }
     @Volatile private var realtime = false
+    private var lastRelCheck = 0L
     fun demoAnimations() { handler.post { runAnimDemo() } }
     private val basePx by lazy { (84 * resources.displayMetrics.density).toInt() }
     private val miniPx by lazy { (52 * resources.displayMetrics.density).toInt() }
@@ -138,7 +139,7 @@ class FloatingMascotService : Service() {
         speaking -> "talk"
         dancing -> if (InternalAudioService.currentLevel > 0.5f) "dance_fast" else "dance"
         walking -> "walk"
-        lowBattery -> "sad"
+        lowBattery || Relationship.isUpset(this) -> "sad"
         else -> "idle"
     }
 
@@ -229,6 +230,12 @@ class FloatingMascotService : Service() {
                             else -> miku.react("shy") { updateAnim() }
                         }
                     }
+                }
+                // отношения: предупреждения и уход
+                if (now - lastRelCheck > 30000L) {
+                    lastRelCheck = now
+                    if (Relationship.dueFarewell(this@FloatingMascotService)) farewell()
+                    else if (speechBubble == null) Relationship.dueWarning(this@FloatingMascotService)?.let { playFun("sad", 3500); showUndertaleSpeech(it) }
                 }
                 // моргание
                 if (now >= nextBlinkAt) {
@@ -528,7 +535,7 @@ class FloatingMascotService : Service() {
         all += listOf(s.x, s.y, s.x2, s.y2)
         s.points.forEach { all += it.first; all += it.second }
         if (!s.normalized) s.strokes.forEach { st -> st.forEach { all += it.first; all += it.second } }
-        s.steps.forEach { all += listOf(it.x, it.y, it.x2, it.y2); it.fingers.forEach { f -> all += f } }
+        s.steps.forEach { all += listOf(it.x, it.y, it.x2, it.y2); it.fingers.forEach { f -> all += f.take(4) } }
         all += s.canvas
         if (all.any { it > 1000 }) return s
         fun cx(v: Int) = if (v <= 0) v else (v * sw / 1000).coerceIn(1, sw - 1)
@@ -538,7 +545,7 @@ class FloatingMascotService : Service() {
             points = s.points.map { cx(it.first) to cy(it.second) },
             strokes = if (s.normalized) s.strokes else s.strokes.map { st -> st.map { cx(it.first) to cy(it.second) } },
             steps = s.steps.map { t -> t.copy(x = cx(t.x), y = cy(t.y), x2 = cx(t.x2), y2 = cy(t.y2),
-                fingers = t.fingers.map { f -> f.mapIndexed { i, v -> if (i % 2 == 0) cx(v) else cy(v) } }) },
+                fingers = t.fingers.map { f -> f.mapIndexed { i, v -> if (i > 3) v else if (i % 2 == 0) cx(v) else cy(v) } }) },
             canvas = if (s.canvas.size == 4) listOf(cx(s.canvas[0]), cy(s.canvas[1]), cx(s.canvas[2]), cy(s.canvas[3])) else s.canvas
         )
     }
@@ -1005,6 +1012,10 @@ class FloatingMascotService : Service() {
         cancelFlag.set(false)
         lastMarks = emptyList()
         realtime = false
+        Relationship.shouldRefuse(this, goal)?.let { line ->
+            prefs.appendHistory("Вы", goal); prefs.appendHistory("Мику", line)
+            playFun("sad", 3000); showUndertaleSpeech(line); return
+        }
         prefs.appendHistory("Вы", goal)
         isThinking = true
         updateAnim()
@@ -1020,6 +1031,7 @@ class FloatingMascotService : Service() {
 
                 val sw = resources.displayMetrics.widthPixels
                 val sh = resources.displayMetrics.heightPixels
+                val failedTaps = mutableListOf<Triple<String, Pair<Int, Int>, String>>()
 
                 for (stepNum in 1..maxSteps) {
                     if (cancelFlag.get()) break
@@ -1028,9 +1040,11 @@ class FloatingMascotService : Service() {
                     val btnList = if (realtime || acc == null) btnList0 else btnList0 + " | Области экрана: " + acc.largestAreas()
                     val dw = acc?.lastShotW?.takeIf { it > 0 } ?: sw
                     val dh = acc?.lastShotH?.takeIf { it > 0 } ?: sh
-                    val rawStep = AgentBrain.decideNextStep(prefs, goal, normScreen(screen, dw, dh) + "\nПронумерованные кнопки: " + normText(btnList, dw, dh), screenB64, dw, dh, stepHistory, clip, envInfo())
+                    val rawStep = AgentBrain.decideNextStep(prefs, goal, normScreen(screen, dw, dh) + "\nПронумерованные кнопки: " + normText(btnList, dw, dh), screenB64, dw, dh, stepHistory, clip, envInfo(), memoNote(goal))
                     val step = denorm(rawStep, dw, dh)
                     if (cancelFlag.get()) break
+                    if (stepNum == 1) Relationship.onMessage(this, rawStep.tone, rawStep.risk, goal)
+                    if (rawStep.lesson.isNotBlank()) Lessons.add(this, appLabel(AssistantAccessibilityService.currentPkg), rawStep.lesson)
                     realtime = step.realtime
                     if (step.remember.isNotBlank()) prefs.addFact(step.remember)
                     if (step.emotion.isNotBlank()) playEmotion(step.emotion)
@@ -1047,12 +1061,18 @@ class FloatingMascotService : Service() {
 
                     // Системные действия: работают и без нажатий по экрану
                     if (step.action in PhoneControl.SYSTEM_ACTIONS) {
-                        val risky = step.requiresConfirm || step.action in setOf("sms", "dial", "power_menu", "lock_screen")
+                        val risky = step.requiresConfirm || step.action in setOf("sms", "dial", "power_menu", "lock_screen") || (step.action == "root" && RootShell.needsConfirm(step.text))
                         if (prefs.safeMode && risky && !askUserConfirm("${step.action}: ${step.target} ${step.text}")) {
                             showUndertaleSpeech("Хорошо, отменяю!")
                             break
                         }
-                        val okSys = if (step.action == "read_notifications") { showNotificationDigest(true); true } else PhoneControl.execute(this, acc, step)
+                        val okSys = when (step.action) {
+                            "read_notifications" -> { showNotificationDigest(true); true }
+                            "root" -> runRoot(step)
+                            "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
+                            "game_setup" -> denormSetup(step.setupJson, dw, dh)?.let { GameControls.set(it); true } ?: false
+                            else -> PhoneControl.execute(this, acc, step)
+                        }
                         stepHistory.add("${step.action}(${step.target}) -> executed=$okSys")
                         if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
                         Thread.sleep(450)
@@ -1154,6 +1174,13 @@ class FloatingMascotService : Service() {
                             prefs.appendHistory("Мику", ans)
                             break
                         }
+                        "paint" -> {
+                            val la = if (step.layersJson.isNotBlank()) org.json.JSONArray(step.layersJson) else null
+                            if (la == null) false else {
+                                val n = unblocked(60L, 200L) { Painter.run(acc, la) { cancelFlag.get() } }
+                                if (n < 0) { showUndertaleSpeech("Сначала нужно найти холст и инструменты — делаю настройку рисования."); false } else n > 0
+                            }
+                        }
                         "sequence", "multi_touch" -> {
                             if (step.steps.isNotEmpty()) unblocked(40L, 100L) { acc.runTouchSequence(step.steps) { cancelFlag.get() } > 0 } else false
                         }
@@ -1194,6 +1221,15 @@ class FloatingMascotService : Service() {
                     val foregroundAfter = acc.foregroundPackageName()
                     val stateChanged = screenAfter != screen || foregroundAfter != foregroundBefore
                     stepHistory.add("${step.action}(${step.target}) at=(${rawStep.x},${rawStep.y})->(${rawStep.x2},${rawStep.y2}) pts=${rawStep.points.take(4)} -> executed=$ok; stateChanged=$stateChanged; foreground=$foregroundAfter; after=${screenAfter.take(700)}")
+                    if (step.action in setOf("click", "long_press", "double_tap") && rawStep.x > 0 && rawStep.y > 0) {
+                        if (!ok || !stateChanged) failedTaps.add(Triple(step.action, rawStep.x to rawStep.y, step.target))
+                        else if (failedTaps.isNotEmpty()) {
+                            val f = failedTaps.last()
+                            if (Math.abs(f.second.first - rawStep.x) > 12 || Math.abs(f.second.second - rawStep.y) > 12)
+                                Lessons.add(this, appLabel(foregroundAfter), "Цель «${step.target.ifBlank { "кнопка" }}»: нажатие в (${f.second.first},${f.second.second}) не сработало, сработало около (${rawStep.x},${rawStep.y}) [0..1000]. Целься в центр значка.")
+                            failedTaps.clear()
+                        }
+                    }
                     if (!ok) {
                         showUndertaleSpeech("Не получилось выполнить этот шаг. Перепроверяю экран и ищу другой путь…")
                     } else if (!stateChanged && step.action in listOf("click", "open_app", "type", "scroll_down", "scroll_up")) {
@@ -1248,6 +1284,58 @@ class FloatingMascotService : Service() {
             else -> return
         }
         showUndertaleSpeech(if (woke) "Ох, проснулась от щелчка! $say" else say)
+    }
+
+    private fun appLabel(pkg: String?): String = if (pkg.isNullOrBlank()) "" else try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+
+    private fun memoNote(goal: String): String {
+        val parts = ArrayList<String>()
+        parts.add(Relationship.promptNote(this))
+        if (Relationship.isCrisis(goal)) parts.add("ВАЖНО: пользователю, возможно, плохо. Ответь тепло и бережно, без упрёков и шуток, предложи поговорить с близким человеком или позвонить в экстренную/кризисную службу своей страны. Не выполняй действий на экране.")
+        val les = Lessons.forPrompt(this, appLabel(AssistantAccessibilityService.currentPkg))
+        if (les.isNotBlank()) parts.add(les)
+        if (prefs.rootEnabled) parts.add("Root-режим: " + if (RootShell.available()) "ВКЛЮЧЁН" else "включён, но root на телефоне не найден")
+        return parts.joinToString("\n")
+    }
+
+    /** Координаты внутри setup (x,y,r, canvas) из 0..1000 в пиксели. */
+    private fun denormSetup(json: String, dw: Int, dh: Int): org.json.JSONObject? = try {
+        val o = org.json.JSONObject(json)
+        fun walk(x: Any?) {
+            when (x) {
+                is org.json.JSONObject -> {
+                    if (x.has("x") && x.has("y") && x.optDouble("x") <= 1000 && x.optDouble("y") <= 1000) {
+                        x.put("x", (x.getDouble("x") * dw / 1000).toInt().coerceIn(1, dw - 1)); x.put("y", (x.getDouble("y") * dh / 1000).toInt().coerceIn(1, dh - 1))
+                        if (x.has("r")) x.put("r", (x.getDouble("r") * dw / 1000).toInt())
+                    }
+                    for (k in x.keys().asSequence().toList()) walk(x.get(k))
+                }
+                is org.json.JSONArray -> for (i in 0 until x.length()) walk(x.get(i))
+            }
+        }
+        walk(o)
+        o.optJSONArray("canvas")?.let { c -> if (c.length() == 4 && (0 until 4).all { c.optInt(it) <= 1000 }) {
+            c.put(0, c.optInt(0) * dw / 1000); c.put(1, c.optInt(1) * dh / 1000); c.put(2, c.optInt(2) * dw / 1000); c.put(3, c.optInt(3) * dh / 1000) } }
+        o
+    } catch (_: Exception) { null }
+
+    private fun runRoot(step: AgentStep): Boolean {
+        if (!prefs.rootEnabled) { showUndertaleSpeech("Root-режим выключен в настройках приложения."); return false }
+        if (!RootShell.available()) { showUndertaleSpeech("Root-доступ на этом телефоне не найден."); return false }
+        RootShell.validate(step.text)?.let { showUndertaleSpeech(it); return false }
+        return if (step.text.trim().startsWith("input")) unblocked(60L, 200L) { RootShell.exec(step.text).first } else RootShell.exec(step.text).first
+    }
+
+    /** Мику уходит: прощается, стирает свои данные и предлагает системное удаление (его подтверждает пользователь). */
+    private fun farewell() {
+        Relationship.leave(this)
+        playFun("sad", 12000)
+        showUndertaleSpeech("Я предупреждала всю неделю… Прощай. Я ухожу и больше не вернусь. (Системе понадобится твоё подтверждение удаления.)")
+        handler.postDelayed({
+            prefs.wipeAll(); ModelPack.reset(this)
+            try { startActivity(Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            stopSelf()
+        }, 11000L)
     }
 
     private fun playEmotion(e: String) {

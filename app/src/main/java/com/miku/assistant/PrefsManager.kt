@@ -99,6 +99,13 @@ class PrefsManager(context: Context) {
         userNotes = (userNotes + "\n• " + f).trim().takeLast(2000)
     }
 
+    /** Разрешить root-команды (только если телефон рутован и пользователь согласен). */
+    var rootEnabled: Boolean
+        get() = prefs.getBoolean("root_enabled", false)
+        set(v) = prefs.edit().putBoolean("root_enabled", v).apply()
+
+    fun wipeAll() { prefs.edit().clear().apply() }
+
     fun getHistory(): List<Pair<String, String>> {
         val raw = prefs.getString("chat_history", "[]") ?: "[]"
         val arr = JSONArray(raw)

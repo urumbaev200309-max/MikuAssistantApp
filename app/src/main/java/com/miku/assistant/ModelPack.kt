@@ -26,6 +26,31 @@ object ModelPack {
 
     private fun file(ctx: Context) = File(ctx.filesDir, "custom_model.json")
 
+    /** Самый частый яркий цвет кадра idle — основа цветовой гаммы приложения. */
+    fun dominantColor(): Int? {
+        val b = frames["idle"] ?: return null
+        val counts = HashMap<Int, Int>()
+        val step = maxOf(1, minOf(b.width, b.height) / 48)
+        val hsv = FloatArray(3)
+        var y = 0
+        while (y < b.height) {
+            var x = 0
+            while (x < b.width) {
+                val c = b.getPixel(x, y)
+                if (Color.alpha(c) >= 200) {
+                    Color.colorToHSV(c, hsv)
+                    if (hsv[2] >= 0.3f && hsv[1] >= 0.18f) {
+                        val key = Color.rgb(Color.red(c) and 0xF0, Color.green(c) and 0xF0, Color.blue(c) and 0xF0)
+                        counts[key] = (counts[key] ?: 0) + 1
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+        return counts.maxByOrNull { it.value }?.key
+    }
+
     fun drawableFor(ctx: Context, frame: String): BitmapDrawable? {
         val bmp = frames[frame] ?: frames["idle"] ?: return null
         val key = if (frames.containsKey(frame)) frame else "idle"

@@ -87,13 +87,21 @@ class AssistantAccessibilityService : AccessibilityService() {
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
 
-        val hasLabel = text.isNotEmpty() || desc.isNotEmpty() || resId.isNotEmpty()
         val isInteractive = node.isClickable || node.isEditable || node.isCheckable
-        if (rect.width() > 6 && rect.height() > 6 && (isInteractive || text.isNotEmpty() || desc.isNotEmpty()) && hasLabel) {
+        // кнопки БЕЗ подписи тоже попадают в список (их читают по иконке на скриншоте)
+        if (rect.width() > 6 && rect.height() > 6 && (isInteractive || text.isNotEmpty() || desc.isNotEmpty())) {
             val obj = JSONObject()
             if (text.isNotEmpty()) obj.put("text", text.take(60))
             if (desc.isNotEmpty()) obj.put("desc", desc.take(60))
             if (resId.isNotEmpty() && text.isEmpty() && desc.isEmpty()) obj.put("id", resId.take(40))
+            if (text.isEmpty() && desc.isEmpty()) {
+                val dm = resources.displayMetrics
+                val v = when { rect.centerY() < dm.heightPixels / 3 -> "верх"; rect.centerY() > dm.heightPixels * 2 / 3 -> "низ"; else -> "середина" }
+                val h = when { rect.centerX() < dm.widthPixels / 3 -> "лево"; rect.centerX() > dm.widthPixels * 2 / 3 -> "право"; else -> "центр" }
+                obj.put("icon", true)
+                obj.put("cls", node.className?.toString()?.substringAfterLast('.').orEmpty().take(20))
+                obj.put("pos", "$v-$h")
+            }
             obj.put("x", rect.centerX())
             obj.put("y", rect.centerY())
             obj.put("l", rect.left); obj.put("t", rect.top); obj.put("r", rect.right); obj.put("b", rect.bottom)
@@ -129,7 +137,7 @@ class AssistantAccessibilityService : AccessibilityService() {
                 if (cx > 0 && cy > 0 && (isClick || nextId <= 70)) {
                     val id = nextId++
                     lastElementCoords[id] = Point(cx, cy)
-                    val label = o.optString("text", o.optString("desc", o.optString("id", ""))).take(28)
+                    val label = o.optString("text", o.optString("desc", o.optString("id", ""))).take(28).ifBlank { "значок ${o.optString("cls")} ${o.optString("pos")}" }
                     val r = if (o.has("l") && o.optInt("r") - o.optInt("l") in 8..700 && o.optInt("b") - o.optInt("t") in 8..500)
                         Rect(o.optInt("l"), o.optInt("t"), o.optInt("r"), o.optInt("b")) else Rect(cx - 28, cy - 18, cx + 28, cy + 18)
                     boxes.add(Triple(id, r, label))
@@ -398,12 +406,50 @@ class AssistantAccessibilityService : AccessibilityService() {
                     dispatchAndWait(g.build(), (s.ms.coerceAtLeast(250L)) + 500L)
                 }
                 "wait" -> { Thread.sleep(s.ms.coerceIn(30L, 3000L)); true }
+                "move" -> {
+                    val j = GameControls.joystick
+                    if (j == null) false else {
+                        val (vx, vy) = GameControls.vec(s.dir)
+                        holdDrag(j.x, j.y, (j.x + vx * GameControls.radius).toInt(), (j.y + vy * GameControls.radius).toInt(), if (s.ms > 0) s.ms else 800L)
+                    }
+                }
+                "press" -> {
+                    val p = GameControls.buttons[s.name.lowercase()] ?: if (s.x > 0 && s.y > 0) Point(s.x, s.y) else null
+                    if (p == null) false else longPress(p.x, p.y, if (s.ms > 0) s.ms else 120L)
+                }
+                "timeline" -> timeline(s.fingers)
                 else -> false
             }
             if (ok) n++
             Thread.sleep(20)
         }
         return n
+    }
+
+    /** Удержание стика: сначала тянем к цели, затем продолжаем тот же «палец» и держим до ms (до 10 с). */
+    fun holdDrag(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): Boolean {
+        val p1 = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
+        val s1 = GestureDescription.StrokeDescription(p1, 0, 90, true)
+        if (!dispatchAndWait(GestureDescription.Builder().addStroke(s1).build(), 600)) return false
+        val p2 = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
+        val s2 = s1.continueStroke(p2, 0, ms.coerceIn(60L, 10000L), false)
+        return dispatchAndWait(GestureDescription.Builder().addStroke(s2).build(), ms.coerceIn(60L, 10000L) + 700)
+    }
+
+    /** Несколько пальцев одновременно, у каждого своё время старта и длительность: [x,y,x2,y2,startMs,durMs]. */
+    fun timeline(fingers: List<List<Int>>): Boolean {
+        val g = GestureDescription.Builder()
+        var end = 0L; var n = 0
+        for (f in fingers.take(minOf(10, GestureDescription.getMaxStrokeCount()))) {
+            if (f.size < 2 || f[0] <= 0 || f[1] <= 0) continue
+            val st = (f.getOrElse(4) { 0 }).toLong().coerceIn(0L, 9000L)
+            val du = (f.getOrElse(5) { 250 }).toLong().coerceIn(30L, 10000L)
+            val p = Path().apply { moveTo(f[0].toFloat(), f[1].toFloat()); if (f.getOrElse(2) { 0 } > 0 || f.getOrElse(3) { 0 } > 0) lineTo(f[2].toFloat(), f[3].toFloat()) }
+            g.addStroke(GestureDescription.StrokeDescription(p, st, du)); n++
+            end = maxOf(end, st + du)
+        }
+        if (n == 0) return false
+        return dispatchAndWait(g.build(), end + 700)
     }
 
     private fun strokeOf(l: List<TouchStep>, dur: Long): GestureDescription {
