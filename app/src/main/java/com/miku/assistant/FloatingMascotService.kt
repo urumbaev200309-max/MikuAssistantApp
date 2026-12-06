@@ -502,6 +502,47 @@ class FloatingMascotService : Service() {
     private fun performUnblockedDraw(acc: AssistantAccessibilityService, pts: List<Pair<Int, Int>>): Boolean =
         unblocked(50L, (pts.size * 75L).coerceIn(300L, 2300L)) { acc.drawPath(pts) }
 
+    @Volatile private var lastMarks: List<android.graphics.Point> = emptyList()
+
+    private fun nv(v: Double, size: Int): Int = Math.round(v * 1000.0 / size).toInt()
+
+    /** Элементы экрана → координаты 0..1000 (как на сетке скриншота). */
+    private fun normScreen(json: String, sw: Int, sh: Int): String = try {
+        val a = org.json.JSONArray(json)
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            for (k in listOf("x", "l", "r")) if (o.has(k)) o.put(k, nv(o.getDouble(k), sw))
+            for (k in listOf("y", "t", "b")) if (o.has(k)) o.put(k, nv(o.getDouble(k), sh))
+        }
+        a.toString()
+    } catch (_: Exception) { json }
+
+    private fun normText(t: String, sw: Int, sh: Int): String =
+        t.replace(Regex("@\\((\\d+),(\\d+)\\)")) { m -> "@(${nv(m.groupValues[1].toDouble(), sw)},${nv(m.groupValues[2].toDouble(), sh)})" }
+         .replace(Regex("\\[(\\d+),(\\d+),(\\d+),(\\d+)\\]")) { m ->
+            "[${nv(m.groupValues[1].toDouble(), sw)},${nv(m.groupValues[2].toDouble(), sh)},${nv(m.groupValues[3].toDouble(), sw)},${nv(m.groupValues[4].toDouble(), sh)}]" }
+
+    /** Ответ модели (0..1000) → пиксели экрана. Если модель всё же дала пиксели (>1000) — не трогаем. */
+    private fun denorm(s: AgentStep, sw: Int, sh: Int): AgentStep {
+        val all = ArrayList<Int>()
+        all += listOf(s.x, s.y, s.x2, s.y2)
+        s.points.forEach { all += it.first; all += it.second }
+        if (!s.normalized) s.strokes.forEach { st -> st.forEach { all += it.first; all += it.second } }
+        s.steps.forEach { all += listOf(it.x, it.y, it.x2, it.y2); it.fingers.forEach { f -> all += f } }
+        all += s.canvas
+        if (all.any { it > 1000 }) return s
+        fun cx(v: Int) = if (v <= 0) v else (v * sw / 1000).coerceIn(1, sw - 1)
+        fun cy(v: Int) = if (v <= 0) v else (v * sh / 1000).coerceIn(1, sh - 1)
+        return s.copy(
+            x = cx(s.x), y = cy(s.y), x2 = cx(s.x2), y2 = cy(s.y2),
+            points = s.points.map { cx(it.first) to cy(it.second) },
+            strokes = if (s.normalized) s.strokes else s.strokes.map { st -> st.map { cx(it.first) to cy(it.second) } },
+            steps = s.steps.map { t -> t.copy(x = cx(t.x), y = cy(t.y), x2 = cx(t.x2), y2 = cy(t.y2),
+                fingers = t.fingers.map { f -> f.mapIndexed { i, v -> if (i % 2 == 0) cx(v) else cy(v) } }) },
+            canvas = if (s.canvas.size == 4) listOf(cx(s.canvas[0]), cy(s.canvas[1]), cx(s.canvas[2]), cy(s.canvas[3])) else s.canvas
+        )
+    }
+
     private fun captureCleanAnnotated(acc: AssistantAccessibilityService?, fast: Boolean = false): Pair<String?, String> {
         if (acc == null) return null to ""
         val latch = CountDownLatch(1)
@@ -513,7 +554,7 @@ class FloatingMascotService : Service() {
         }
         latch.await()
         Thread.sleep(55)
-        val res = if (fast) (acc.captureScreenBase64(540) to "") else acc.captureAnnotatedScreenBase64()
+        val res = acc.captureAnnotatedScreenBase64(fast, lastMarks)
         handler.post {
             mascotView.visibility = android.view.View.VISIBLE
             speechBubble?.visibility = android.view.View.VISIBLE
@@ -962,6 +1003,7 @@ class FloatingMascotService : Service() {
 
     private fun executeGoal(goal: String) {
         cancelFlag.set(false)
+        lastMarks = emptyList()
         realtime = false
         prefs.appendHistory("Вы", goal)
         isThinking = true
@@ -984,7 +1026,10 @@ class FloatingMascotService : Service() {
                     val screen = acc?.dumpScreenElements() ?: "[]"
                     val (screenB64, btnList0) = captureCleanAnnotated(acc, realtime)
                     val btnList = if (realtime || acc == null) btnList0 else btnList0 + " | Области экрана: " + acc.largestAreas()
-                    val step = AgentBrain.decideNextStep(prefs, goal, screen + "\nПронумерованные кнопки: " + btnList, screenB64, sw, sh, stepHistory, clip, envInfo())
+                    val dw = acc?.lastShotW?.takeIf { it > 0 } ?: sw
+                    val dh = acc?.lastShotH?.takeIf { it > 0 } ?: sh
+                    val rawStep = AgentBrain.decideNextStep(prefs, goal, normScreen(screen, dw, dh) + "\nПронумерованные кнопки: " + normText(btnList, dw, dh), screenB64, dw, dh, stepHistory, clip, envInfo())
+                    val step = denorm(rawStep, dw, dh)
                     if (cancelFlag.get()) break
                     realtime = step.realtime
                     if (step.remember.isNotBlank()) prefs.addFact(step.remember)
@@ -1032,6 +1077,16 @@ class FloatingMascotService : Service() {
                     }
 
                     val foregroundBefore = acc.foregroundPackageName()
+                    // запоминаем, куда нажимаем, — на следующем скриншоте это будут красные крестики
+                    run {
+                        val marks = ArrayList<android.graphics.Point>()
+                        if (step.action in setOf("click", "long_press", "double_tap", "type", "pinch_in", "pinch_out")) pointFor(step, acc)?.let { marks.add(it) }
+                        if (step.action in setOf("swipe", "drag") && step.x > 0) { marks.add(android.graphics.Point(step.x, step.y)); marks.add(android.graphics.Point(step.x2, step.y2)) }
+                        step.points.take(8).forEach { marks.add(android.graphics.Point(it.first, it.second)) }
+                        step.steps.take(10).forEach { t -> if (t.x > 0) marks.add(android.graphics.Point(t.x, t.y)); if (t.x2 > 0) marks.add(android.graphics.Point(t.x2, t.y2)) }
+                        step.strokes.take(3).forEach { st -> if (!step.normalized && st.isNotEmpty()) marks.add(android.graphics.Point(st[0].first, st[0].second)) }
+                        lastMarks = marks
+                    }
                     val ok = when (step.action) {
                         "open_app" -> {
                             if (acc.isAppForeground(step.target)) {
@@ -1138,7 +1193,7 @@ class FloatingMascotService : Service() {
                     val screenAfter = acc.dumpScreenElements()
                     val foregroundAfter = acc.foregroundPackageName()
                     val stateChanged = screenAfter != screen || foregroundAfter != foregroundBefore
-                    stepHistory.add("${step.action}(${step.target}) -> executed=$ok; stateChanged=$stateChanged; foreground=$foregroundAfter; after=${screenAfter.take(700)}")
+                    stepHistory.add("${step.action}(${step.target}) at=(${rawStep.x},${rawStep.y})->(${rawStep.x2},${rawStep.y2}) pts=${rawStep.points.take(4)} -> executed=$ok; stateChanged=$stateChanged; foreground=$foregroundAfter; after=${screenAfter.take(700)}")
                     if (!ok) {
                         showUndertaleSpeech("Не получилось выполнить этот шаг. Перепроверяю экран и ищу другой путь…")
                     } else if (!stateChanged && step.action in listOf("click", "open_app", "type", "scroll_down", "scroll_up")) {

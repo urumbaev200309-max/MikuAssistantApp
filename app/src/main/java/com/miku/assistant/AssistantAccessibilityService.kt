@@ -35,6 +35,9 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     private val lastElementCoords = mutableMapOf<Int, Point>()
+    /** Реальный размер последнего скриншота = система координат жестов. */
+    @Volatile var lastShotW = 0
+    @Volatile var lastShotH = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -110,11 +113,11 @@ class AssistantAccessibilityService : AccessibilityService() {
 
     fun getCoordsById(id: Int): Point? = lastElementCoords[id]
 
-    fun captureAnnotatedScreenBase64(): Pair<String?, String> {
+    fun captureAnnotatedScreenBase64(fast: Boolean = false, marks: List<Point> = emptyList()): Pair<String?, String> {
         val root = getActiveAppRoot()
         val boxes = mutableListOf<Triple<Int, Rect, String>>()
         lastElementCoords.clear()
-        if (root != null) {
+        if (root != null && !fast) {
             val rawNodes = JSONArray()
             collectNodes(root, rawNodes, 0)
             var nextId = 1
@@ -154,7 +157,8 @@ class AssistantAccessibilityService : AccessibilityService() {
                                 val soft = bmp.copy(Bitmap.Config.ARGB_8888, true)
                                 val sw = soft.width.toFloat()
                                 val sh = soft.height.toFloat()
-                                val targetW = 960
+                                lastShotW = soft.width; lastShotH = soft.height
+                                val targetW = if (fast) 640 else 960
                                 val targetH = (sh * (targetW / sw)).toInt().coerceAtLeast(1)
                                 val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                                 val canvas = Canvas(scaled)
@@ -166,13 +170,13 @@ class AssistantAccessibilityService : AccessibilityService() {
                                     strokeWidth = 1.5f
                                     textSize = 18f
                                 }
-                                for (step in 1..7) {
-                                    val gx = (targetW * step / 8f)
-                                    val gy = (targetH * step / 8f)
+                                for (step in 1..9) {
+                                    val gx = (targetW * step / 10f)
+                                    val gy = (targetH * step / 10f)
                                     canvas.drawLine(gx, 0f, gx, targetH.toFloat(), gridPaint)
                                     canvas.drawLine(0f, gy, targetW.toFloat(), gy, gridPaint)
-                                    canvas.drawText("x=${(sw * step / 8).toInt()}", gx + 4f, 22f, gridPaint)
-                                    canvas.drawText("y=${(sh * step / 8).toInt()}", 6f, gy - 4f, gridPaint)
+                                    canvas.drawText("x=${step * 100}", gx + 4f, 22f, gridPaint)
+                                    canvas.drawText("y=${step * 100}", 6f, gy - 4f, gridPaint)
                                 }
 
                                 val boxPaint = Paint().apply {
@@ -198,8 +202,16 @@ class AssistantAccessibilityService : AccessibilityService() {
                                     canvas.drawCircle(cxp, cyp, 3f, boxPaint)
                                 }
 
+                                // красные крестики — куда нажимала на прошлом шаге
+                                val markPaint = Paint().apply { color = Color.RED; style = Paint.Style.STROKE; strokeWidth = 3f }
+                                for (m in marks.take(12)) {
+                                    val mx = m.x * sx; val my = m.y * sy
+                                    canvas.drawCircle(mx, my, 13f, markPaint)
+                                    canvas.drawLine(mx - 20f, my, mx + 20f, my, markPaint)
+                                    canvas.drawLine(mx, my - 20f, mx, my + 20f, markPaint)
+                                }
                                 val baos = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                                scaled.compress(Bitmap.CompressFormat.JPEG, if (fast) 74 else 88, baos)
                                 resultB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                                 scaled.recycle()
                                 soft.recycle()
