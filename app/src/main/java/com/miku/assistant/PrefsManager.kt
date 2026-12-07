@@ -131,4 +131,63 @@ class PrefsManager(context: Context) {
     fun clearHistory() {
         prefs.edit().putString("chat_history", "[]").apply()
     }
+
+    data class ApiProfile(
+        val name: String,
+        val provider: String,
+        val url: String,
+        val model: String,
+        val key: String
+    )
+
+    fun getApiProfiles(): List<ApiProfile> {
+        val raw = prefs.getString("api_profiles", "[]") ?: "[]"
+        val arr = JSONArray(raw)
+        val list = mutableListOf<ApiProfile>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(
+                ApiProfile(
+                    o.optString("name"),
+                    o.optString("provider", "gemini"),
+                    o.optString("url", ""),
+                    o.optString("model", ""),
+                    o.optString("key", "")
+                )
+            )
+        }
+        return list
+    }
+
+    fun saveApiProfile(profile: ApiProfile) {
+        val list = getApiProfiles().filterNot { it.name == profile.name }.toMutableList()
+        list.add(0, profile)
+        val arr = JSONArray()
+        for (p in list.take(15)) {
+            arr.put(JSONObject().apply {
+                put("name", p.name)
+                put("provider", p.provider)
+                put("url", p.url)
+                put("model", p.model)
+                put("key", p.key)
+            })
+        }
+        prefs.edit().putString("api_profiles", arr.toString()).apply()
+    }
+
+    fun deleteApiProfile(name: String) {
+        val list = getApiProfiles().filterNot { it.name == name }
+        val arr = JSONArray()
+        for (p in list) {
+            arr.put(JSONObject().apply {
+                put("name", p.name)
+                put("provider", p.provider)
+                put("url", p.url)
+                put("model", p.model)
+                put("key", p.key)
+            })
+        }
+        prefs.edit().putString("api_profiles", arr.toString()).apply()
+    }
+
 }

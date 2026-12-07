@@ -1,6 +1,7 @@
 package com.miku.assistant
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -160,26 +161,105 @@ class MainActivity : AppCompatActivity() {
 
         // 1. API & Providers
         root.addView(header("1. Нейросеть и API"))
-        val providers = listOf("gemini" to "Gemini", "groq" to "Groq (Быстрый)", "openrouter" to "OpenRouter", "openai" to "OpenAI-compatible")
+        val providers = listOf(
+            "gemini" to "Gemini",
+            "groq" to "Groq (Быстрый)",
+            "openrouter" to "OpenRouter",
+            "claude" to "Claude (Anthropic)",
+            "openai" to "OpenAI / Любой свой URL"
+        )
         var pIdx = providers.indexOfFirst { it.first == pm.provider }.coerceAtLeast(0)
 
-        val urlInput = styledInput("URL (для OpenAI-compatible)", pm.customUrl)
-        val modelInput = styledInput("Модель (напр. gemini-2.5-flash)", pm.modelName)
-        val keyInput = styledInput("API-ключ", pm.apiKey)
+        val urlInput = styledInput("URL (для своего API, напр. https://api.deepseek.com)", pm.customUrl)
+        val modelInput = styledInput("Любая модель (впиши или выбери кнопкой ниже)", pm.modelName)
+        val keyInput = styledInput("Любой API-ключ", pm.apiKey)
 
-        root.addView(neonBtn("Провайдер: ${providers[pIdx].second}", teal) { btn ->
+        val providerBtn = neonBtn("Провайдер: ${providers[pIdx].second}", teal) { btn ->
             pIdx = (pIdx + 1) % providers.size
-            pm.provider = providers[pIdx].first
+            val prov = providers[pIdx].first
+            pm.provider = prov
             btn.text = "Провайдер: ${providers[pIdx].second}"
-        })
+            when (prov) {
+                "gemini" -> modelInput.hint = "Напр.: gemini-3.5-flash-lite"
+                "groq" -> modelInput.hint = "Напр.: meta-llama/llama-4-scout-17b-16e-instruct"
+                "openrouter" -> modelInput.hint = "Напр.: openrouter/free"
+                "claude" -> modelInput.hint = "Напр.: claude-sonnet-4-20250514"
+                "openai" -> modelInput.hint = "Напр.: gpt-4o-mini или deepseek-chat"
+            }
+        }
+        root.addView(providerBtn)
         root.addView(urlInput)
         root.addView(modelInput)
         root.addView(keyInput)
+
+        root.addView(neonBtn("🔍 Загрузить модели с API-ключа", teal) { btn ->
+            val curProv = providers[pIdx].first
+            val curUrl = urlInput.text.toString().trim()
+            val curKey = keyInput.text.toString().trim()
+            btn.text = "⏳ Загружаю список моделей..."
+            Thread {
+                try {
+                    val models = AgentBrain.fetchAvailableModels(curProv, curUrl, curKey)
+                    runOnUiThread {
+                        btn.text = "🔍 Загрузить модели с API-ключа"
+                        if (models.isEmpty()) {
+                            Toast.makeText(this, "Список моделей пуст", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val arr = models.toTypedArray()
+                            AlertDialog.Builder(this)
+                                .setTitle("Выберите модель (${arr.size})")
+                                .setItems(arr) { _, which ->
+                                    modelInput.setText(arr[which])
+                                    pm.modelName = arr[which]
+                                }
+                                .show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        btn.text = "🔍 Загрузить модели с API-ключа"
+                        Toast.makeText(this, "Ошибка: ${e.message?.take(80)}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        })
+
         root.addView(neonBtn("💾 Сохранить API-настройки", pink) {
+            pm.provider = providers[pIdx].first
             pm.customUrl = urlInput.text.toString().trim()
             pm.modelName = modelInput.text.toString().trim()
             pm.apiKey = keyInput.text.toString().trim()
-            Toast.makeText(this, "API сохранён", Toast.LENGTH_SHORT).show()
+            val profName = "${providers[pIdx].second}: ${pm.modelName.ifBlank { "default" }}"
+            if (pm.apiKey.isNotBlank()) {
+                pm.saveApiProfile(PrefsManager.ApiProfile(profName, pm.provider, pm.customUrl, pm.modelName, pm.apiKey))
+            }
+            Toast.makeText(this, "API и профиль сохранены", Toast.LENGTH_SHORT).show()
+        })
+
+        root.addView(neonBtn("📁 Переключить сохранённый профиль API", teal) {
+            val profs = pm.getApiProfiles()
+            if (profs.isEmpty()) {
+                Toast.makeText(this, "Сначала сохраните хотя бы один ключ", Toast.LENGTH_SHORT).show()
+            } else {
+                val names = profs.map { it.name }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Сохранённые ключи и модели")
+                    .setItems(names) { _, which ->
+                        val chosen = profs[which]
+                        pm.provider = chosen.provider
+                        pm.customUrl = chosen.url
+                        pm.modelName = chosen.model
+                        pm.apiKey = chosen.key
+                        pIdx = providers.indexOfFirst { it.first == chosen.provider }.coerceAtLeast(0)
+                        providerBtn.text = "Провайдер: ${providers[pIdx].second}"
+                        urlInput.setText(chosen.url)
+                        modelInput.setText(chosen.model)
+                        keyInput.setText(chosen.key)
+                        Toast.makeText(this, "Выбран: ${chosen.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Закрыть", null)
+                    .show()
+            }
         })
 
         // 2. Personality & Memory

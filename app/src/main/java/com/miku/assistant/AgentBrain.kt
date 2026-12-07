@@ -299,12 +299,65 @@ object AgentBrain {
         return AgentStep("done", reply = "Ой-ой, что-то не получилось распознать... Скажи мне ещё разок!")
     }
 
+    private fun normalizeChatUrl(rawUrl: String): String {
+        val u = rawUrl.trim().trimEnd('/')
+        return when {
+            u.isEmpty() -> "https://api.openai.com/v1/chat/completions"
+            u.endsWith("/chat/completions") -> u
+            u.endsWith("/v1") -> "$u/chat/completions"
+            else -> "$u/v1/chat/completions"
+        }
+    }
+
+    fun fetchAvailableModels(provider: String, customUrl: String, apiKey: String): List<String> {
+        val key = apiKey.trim()
+        if (key.isBlank()) throw RuntimeException("Сначала вставьте API-ключ")
+        return when (provider) {
+            "gemini" -> {
+                val res = getJson("https://generativelanguage.googleapis.com/v1beta/models?key=$key", emptyMap())
+                val arr = JSONObject(res).optJSONArray("models") ?: JSONArray()
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    val name = m.optString("name").removePrefix("models/")
+                    val methods = m.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
+                    if (name.isNotBlank() && (methods.contains("generateContent") || methods.isEmpty())) {
+                        out.add(name)
+                    }
+                }
+                out
+            }
+            "claude" -> {
+                val res = getJson(
+                    "https://api.anthropic.com/v1/models",
+                    mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")
+                )
+                val arr = JSONObject(res).optJSONArray("data") ?: JSONArray()
+                (0 until arr.length()).mapNotNull { arr.getJSONObject(it).optString("id").takeIf { id -> id.isNotBlank() } }
+            }
+            else -> {
+                val base = when (provider) {
+                    "groq" -> "https://api.groq.com/openai/v1/models"
+                    "openrouter" -> "https://openrouter.ai/api/v1/models"
+                    else -> {
+                        val chatUrl = normalizeChatUrl(customUrl)
+                        chatUrl.removeSuffix("/chat/completions") + "/models"
+                    }
+                }
+                val res = getJson(base, mapOf("Authorization" to "Bearer $key"))
+                val arr = JSONObject(res).optJSONArray("data") ?: JSONArray()
+                (0 until arr.length()).mapNotNull { arr.getJSONObject(it).optString("id").takeIf { id -> id.isNotBlank() } }.sorted()
+            }
+        }
+    }
+
     private fun callModel(prefs: PrefsManager, prompt: String, screenB64: String?, expectJson: Boolean): String {
         val key = prefs.apiKey.trim()
         return when (prefs.provider) {
             "groq" -> callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", key, prefs.modelName.ifBlank { "meta-llama/llama-4-scout-17b-16e-instruct" }, prompt, screenB64)
             "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", key, prefs.modelName.ifBlank { "openrouter/free" }, prompt, screenB64)
-            "openai" -> callOpenAiCompatible(prefs.customUrl, key, prefs.modelName.ifBlank { "gpt-4o-mini" }, prompt, screenB64)
+            "claude" -> callClaude(key, prefs.modelName.ifBlank { "claude-sonnet-4-20250514" }, prompt, screenB64)
+            "openai" -> callOpenAiCompatible(normalizeChatUrl(prefs.customUrl), key, prefs.modelName.ifBlank { "gpt-4o-mini" }, prompt, screenB64)
             else -> callGemini(key, prefs.modelName.ifBlank { "gemini-3.5-flash-lite" }, prompt, screenB64, expectJson)
         }
     }
@@ -367,6 +420,53 @@ object AgentBrain {
             .getJSONObject(0)
             .getJSONObject("message")
             .getString("content")
+    }
+
+    private fun callClaude(apiKey: String, model: String, prompt: String, screenB64: String?): String {
+        val contentArr = JSONArray()
+        if (!screenB64.isNullOrBlank()) {
+            contentArr.put(JSONObject().apply {
+                put("type", "image")
+                put("source", JSONObject().apply {
+                    put("type", "base64")
+                    put("media_type", "image/jpeg")
+                    put("data", screenB64)
+                })
+            })
+        }
+        contentArr.put(JSONObject().apply {
+            put("type", "text")
+            put("text", prompt)
+        })
+        val body = JSONObject().apply {
+            put("model", model)
+            put("max_tokens", 1024)
+            put("messages", JSONArray().put(
+                JSONObject().put("role", "user").put("content", contentArr)
+            ))
+        }
+        val res = postJson(
+            "https://api.anthropic.com/v1/messages",
+            body.toString(),
+            mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01")
+        )
+        val root = JSONObject(res)
+        return root.getJSONArray("content").getJSONObject(0).getString("text")
+    }
+
+    private fun getJson(urlStr: String, headers: Map<String, String>): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            connectTimeout = 12000
+            readTimeout = 15000
+        }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val text = stream.bufferedReader().readText()
+        if (conn.responseCode !in 200..299) {
+            throw RuntimeException("HTTP ${conn.responseCode}: ${text.take(120)}")
+        }
+        return text
     }
 
     private fun postJson(urlStr: String, jsonBody: String, headers: Map<String, String>): String {
