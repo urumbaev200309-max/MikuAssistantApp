@@ -31,4 +31,15 @@ object Ui {
             false
         }
     }
+
+    fun lighten(c: Int, t: Float): Int = Color.rgb(
+        (Color.red(c) + (255 - Color.red(c)) * t).toInt(), (Color.green(c) + (255 - Color.green(c)) * t).toInt(), (Color.blue(c) + (255 - Color.blue(c)) * t).toInt())
+
+    fun darken(c: Int, t: Float): Int = Color.rgb((Color.red(c) * (1 - t)).toInt(), (Color.green(c) * (1 - t)).toInt(), (Color.blue(c) * (1 - t)).toInt())
+
+    /** Тёмная заливка кнопки в оттенке акцента. */
+    fun tint(accent: Int, strong: Boolean = false): Int {
+        val h = FloatArray(3); Color.colorToHSV(accent, h)
+        return Color.HSVToColor(0xF0, floatArrayOf(h[0], minOf(h[1], 0.85f), if (strong) 0.42f else 0.24f))
+    }
 }

@@ -1,13 +1,13 @@
 package com.miku.assistant
 
 import android.Manifest
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
+import android.view.View
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -83,7 +83,7 @@ class MainActivity : AppCompatActivity() {
         val th = Theme.compute()
         val cardFill = th.cardFill
         val teal = th.accent
-        val pink = Color.parseColor("#FF4D8D")
+        val pink = th.accent2
 
         val scroll = ScrollView(this).apply {
             background = GradientDrawable(
@@ -113,19 +113,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(24, 20, 24, 20)
         }
 
-        fun neonBtn(txt: String, borderColor: Int, onClick: (Button) -> Unit): Button {
-            return Button(this).apply {
-                text = txt
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                Ui.pressFx(this, borderColor, cardFill, borderColor, 42f)
-                setPadding(28, 22, 28, 22)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 12, 0, 0) }
-                layoutParams = lp
-                setOnClickListener { onClick(this) }
+        fun neonBtn(txt: String, borderColor: Int, onClick: (FxButton) -> Unit): FxButton {
+            return FxButton.make(this, txt, borderColor, Ui.tint(borderColor, borderColor == pink), false, true, onClick).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 14, 0, 0) }
             }
         }
 
@@ -133,8 +123,8 @@ class MainActivity : AppCompatActivity() {
         heroAnim = MikuAnimator(heroImg).also { it.minFrameMs = 33L }
         val heroText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(this@MainActivity).apply { text = "Miku Assistant 5.0"; setTextColor(Color.WHITE); textSize = 22f; typeface = Typeface.DEFAULT_BOLD })
-            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(Color.parseColor("#B8F5EE")); textSize = 12.5f; setPadding(0, 6, 0, 0) })
+            addView(TextView(this@MainActivity).apply { text = if (ModelPack.active) (ModelPack.name ?: "Miku") + " Assistant" else "Miku Assistant 5.0"; setTextColor(Color.WHITE); textSize = 22f; typeface = Typeface.DEFAULT_BOLD })
+            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(Ui.lighten(th.accent, 0.7f)); textSize = 12.5f; setPadding(0, 6, 0, 0) })
         }
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -161,106 +151,71 @@ class MainActivity : AppCompatActivity() {
 
         // 1. API & Providers
         root.addView(header("1. Нейросеть и API"))
-        val providers = listOf(
-            "gemini" to "Gemini",
-            "groq" to "Groq (Быстрый)",
-            "openrouter" to "OpenRouter",
-            "claude" to "Claude (Anthropic)",
-            "openai" to "OpenAI / Любой свой URL"
-        )
-        var pIdx = providers.indexOfFirst { it.first == pm.provider }.coerceAtLeast(0)
-
-        val urlInput = styledInput("URL (для своего API, напр. https://api.deepseek.com)", pm.customUrl)
-        val modelInput = styledInput("Любая модель (впиши или выбери кнопкой ниже)", pm.modelName)
-        val keyInput = styledInput("Любой API-ключ", pm.apiKey)
-
-        val providerBtn = neonBtn("Провайдер: ${providers[pIdx].second}", teal) { btn ->
-            pIdx = (pIdx + 1) % providers.size
-            val prov = providers[pIdx].first
-            pm.provider = prov
-            btn.text = "Провайдер: ${providers[pIdx].second}"
-            when (prov) {
-                "gemini" -> modelInput.hint = "Напр.: gemini-3.5-flash-lite"
-                "groq" -> modelInput.hint = "Напр.: meta-llama/llama-4-scout-17b-16e-instruct"
-                "openrouter" -> modelInput.hint = "Напр.: openrouter/free"
-                "claude" -> modelInput.hint = "Напр.: claude-sonnet-4-20250514"
-                "openai" -> modelInput.hint = "Напр.: gpt-4o-mini или deepseek-chat"
+        var curProv = Providers.byId(pm.provider)
+        val urlInput = styledInput("URL (только для «Свой» провайдера)", pm.customUrl)
+        val modelInput = styledInput("Модель", pm.modelName)
+        val keyInput = styledInput("API-ключ", pm.apiKey)
+        val profNameInput = styledInput("Название профиля (напр. «Groq личный»)", "")
+        val profBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun syncUrl() { urlInput.visibility = if (curProv.id == "custom") View.VISIBLE else View.GONE }
+        lateinit var provBtn: FxButton
+        fun applyProfileToInputs(pr: KeyProfile) {
+            curProv = Providers.byId(pr.provider)
+            provBtn.text = "🔌 Провайдер: ${curProv.label}"
+            urlInput.setText(pr.url); modelInput.setText(pr.model); keyInput.setText(pr.key); syncUrl()
+        }
+        fun refreshProfiles() {
+            profBox.removeAllViews()
+            for (pr in pm.keyProfiles()) {
+                val active = pr.key == pm.apiKey && pr.provider == pm.provider
+                val btn = FxButton.make(this, (if (active) "✅ " else "🔑 ") + pr.name + " · " + Providers.byId(pr.provider).label,
+                    if (active) pink else teal, Ui.tint(if (active) pink else teal, active), true, false) {
+                    pm.activateProfile(pr); applyProfileToInputs(pr); refreshProfiles()
+                    Toast.makeText(this, "Включён профиль «${pr.name}»", Toast.LENGTH_SHORT).show()
+                }
+                btn.setOnLongClickListener {
+                    AlertDialog.Builder(this).setTitle("Удалить профиль «${pr.name}»?")
+                        .setPositiveButton("Удалить") { _, _ -> pm.deleteProfile(pr.name); refreshProfiles() }
+                        .setNegativeButton("Отмена", null).show()
+                    true
+                }
+                profBox.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 0) })
             }
         }
-        root.addView(providerBtn)
+
+        provBtn = neonBtn("🔌 Провайдер: ${curProv.label}", teal) {
+            AlertDialog.Builder(this).setTitle("Выбери провайдера")
+                .setItems(Providers.all.map { it.label }.toTypedArray()) { _, i ->
+                    curProv = Providers.all[i]; pm.provider = curProv.id
+                    provBtn.text = "🔌 Провайдер: ${curProv.label}"
+                    modelInput.setText(curProv.model); syncUrl()
+                }.show()
+        }
+        root.addView(provBtn)
         root.addView(urlInput)
         root.addView(modelInput)
         root.addView(keyInput)
-
-        root.addView(neonBtn("🔍 Загрузить модели с API-ключа", teal) { btn ->
-            val curProv = providers[pIdx].first
-            val curUrl = urlInput.text.toString().trim()
-            val curKey = keyInput.text.toString().trim()
-            btn.text = "⏳ Загружаю список моделей..."
-            Thread {
-                try {
-                    val models = AgentBrain.fetchAvailableModels(curProv, curUrl, curKey)
-                    runOnUiThread {
-                        btn.text = "🔍 Загрузить модели с API-ключа"
-                        if (models.isEmpty()) {
-                            Toast.makeText(this, "Список моделей пуст", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val arr = models.toTypedArray()
-                            AlertDialog.Builder(this)
-                                .setTitle("Выберите модель (${arr.size})")
-                                .setItems(arr) { _, which ->
-                                    modelInput.setText(arr[which])
-                                    pm.modelName = arr[which]
-                                }
-                                .show()
-                        }
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        btn.text = "🔍 Загрузить модели с API-ключа"
-                        Toast.makeText(this, "Ошибка: ${e.message?.take(80)}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }.start()
-        })
-
-        root.addView(neonBtn("💾 Сохранить API-настройки", pink) {
-            pm.provider = providers[pIdx].first
-            pm.customUrl = urlInput.text.toString().trim()
+        syncUrl()
+        fun saveCurrent() {
+            pm.provider = curProv.id
+            pm.customUrl = if (curProv.id == "custom") urlInput.text.toString().trim() else ""
             pm.modelName = modelInput.text.toString().trim()
             pm.apiKey = keyInput.text.toString().trim()
-            val profName = "${providers[pIdx].second}: ${pm.modelName.ifBlank { "default" }}"
-            if (pm.apiKey.isNotBlank()) {
-                pm.saveApiProfile(PrefsManager.ApiProfile(profName, pm.provider, pm.customUrl, pm.modelName, pm.apiKey))
-            }
-            Toast.makeText(this, "API и профиль сохранены", Toast.LENGTH_SHORT).show()
+        }
+        root.addView(neonBtn("💾 Сохранить API-настройки", pink) { saveCurrent(); refreshProfiles(); Toast.makeText(this, "API сохранён", Toast.LENGTH_SHORT).show() })
+        root.addView(header("🔑 Профили ключей"))
+        root.addView(profNameInput)
+        root.addView(neonBtn("➕ Сохранить как новый профиль", teal) {
+            saveCurrent()
+            val key = pm.apiKey
+            val name = profNameInput.text.toString().trim().ifBlank { curProv.label + " …" + key.takeLast(4) }
+            pm.saveProfile(KeyProfile(name, curProv.id, key, pm.customUrl, pm.modelName))
+            profNameInput.setText(""); refreshProfiles()
+            Toast.makeText(this, "Профиль «$name» сохранён", Toast.LENGTH_SHORT).show()
         })
-
-        root.addView(neonBtn("📁 Переключить сохранённый профиль API", teal) {
-            val profs = pm.getApiProfiles()
-            if (profs.isEmpty()) {
-                Toast.makeText(this, "Сначала сохраните хотя бы один ключ", Toast.LENGTH_SHORT).show()
-            } else {
-                val names = profs.map { it.name }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("Сохранённые ключи и модели")
-                    .setItems(names) { _, which ->
-                        val chosen = profs[which]
-                        pm.provider = chosen.provider
-                        pm.customUrl = chosen.url
-                        pm.modelName = chosen.model
-                        pm.apiKey = chosen.key
-                        pIdx = providers.indexOfFirst { it.first == chosen.provider }.coerceAtLeast(0)
-                        providerBtn.text = "Провайдер: ${providers[pIdx].second}"
-                        urlInput.setText(chosen.url)
-                        modelInput.setText(chosen.model)
-                        keyInput.setText(chosen.key)
-                        Toast.makeText(this, "Выбран: ${chosen.name}", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Закрыть", null)
-                    .show()
-            }
-        })
+        root.addView(TextView(this).apply { text = "Тап по профилю — включить, долгий тап — удалить"; setTextColor(th.inkMid); textSize = 12f; setPadding(6, 10, 0, 0) })
+        root.addView(profBox)
+        refreshProfiles()
 
         // 2. Personality & Memory
         root.addView(header("2. Характер и память"))

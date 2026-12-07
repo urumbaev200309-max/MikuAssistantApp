@@ -23,6 +23,22 @@ class PrefsManager(context: Context) {
         get() = prefs.getString("model_name", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
         set(v) = prefs.edit().putString("model_name", v).apply()
 
+    // Несколько сохранённых профилей ключей (провайдер + ключ + модель)
+    var keyProfilesRaw: String
+        get() = prefs.getString("key_profiles", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("key_profiles", v).apply()
+
+    fun keyProfiles(): List<KeyProfile> = KeyProfile.list(keyProfilesRaw)
+
+    fun saveProfile(p: KeyProfile) {
+        val l = keyProfiles().filter { it.name != p.name } + p
+        keyProfilesRaw = KeyProfile.toRaw(l)
+    }
+
+    fun deleteProfile(name: String) { keyProfilesRaw = KeyProfile.toRaw(keyProfiles().filter { it.name != name }) }
+
+    fun activateProfile(p: KeyProfile) { provider = p.provider; apiKey = p.key; customUrl = p.url; modelName = p.model }
+
     var personality: String
         get() = prefs.getString("personality", "Ты — дружелюбная, живая и остроумная пиксельная Хацунэ Мику, помощник на Android.") ?: ""
         set(v) = prefs.edit().putString("personality", v).apply()
@@ -131,63 +147,4 @@ class PrefsManager(context: Context) {
     fun clearHistory() {
         prefs.edit().putString("chat_history", "[]").apply()
     }
-
-    data class ApiProfile(
-        val name: String,
-        val provider: String,
-        val url: String,
-        val model: String,
-        val key: String
-    )
-
-    fun getApiProfiles(): List<ApiProfile> {
-        val raw = prefs.getString("api_profiles", "[]") ?: "[]"
-        val arr = JSONArray(raw)
-        val list = mutableListOf<ApiProfile>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            list.add(
-                ApiProfile(
-                    o.optString("name"),
-                    o.optString("provider", "gemini"),
-                    o.optString("url", ""),
-                    o.optString("model", ""),
-                    o.optString("key", "")
-                )
-            )
-        }
-        return list
-    }
-
-    fun saveApiProfile(profile: ApiProfile) {
-        val list = getApiProfiles().filterNot { it.name == profile.name }.toMutableList()
-        list.add(0, profile)
-        val arr = JSONArray()
-        for (p in list.take(15)) {
-            arr.put(JSONObject().apply {
-                put("name", p.name)
-                put("provider", p.provider)
-                put("url", p.url)
-                put("model", p.model)
-                put("key", p.key)
-            })
-        }
-        prefs.edit().putString("api_profiles", arr.toString()).apply()
-    }
-
-    fun deleteApiProfile(name: String) {
-        val list = getApiProfiles().filterNot { it.name == name }
-        val arr = JSONArray()
-        for (p in list) {
-            arr.put(JSONObject().apply {
-                put("name", p.name)
-                put("provider", p.provider)
-                put("url", p.url)
-                put("model", p.model)
-                put("key", p.key)
-            })
-        }
-        prefs.edit().putString("api_profiles", arr.toString()).apply()
-    }
-
 }

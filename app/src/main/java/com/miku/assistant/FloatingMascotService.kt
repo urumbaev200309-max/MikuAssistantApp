@@ -25,6 +25,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
+import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -89,8 +90,12 @@ class FloatingMascotService : Service() {
     private val stopTypingFlag = AtomicBoolean(false)
     private var speechRecognizer: SpeechRecognizer? = null
 
-    private val teal = Color.parseColor("#00E5CC")
-    private val pink = Color.parseColor("#FF4D8D")
+    private var teal = Color.parseColor("#00E5CC")
+    private var pink = Color.parseColor("#FF4D8D")
+    private var th: Theme.C = Theme.compute()
+    /** Цвета и имя плавающего окна берутся из текущей модели (.json). */
+    private fun refreshTheme() { th = Theme.compute(); teal = th.accent; pink = th.accent2 }
+    private fun modelTitle(): String = (if (ModelPack.active) (ModelPack.name ?: "MIKU") else "MIKU").uppercase()
     private val panelBg = Color.parseColor("#EB0B2D32")
     private val lastWarnTimes = mutableMapOf<String, Long>()
     private var torchOn = false
@@ -119,7 +124,7 @@ class FloatingMascotService : Service() {
     private fun neonBg(strokeColor: Int = teal, radius: Float = 38f): GradientDrawable {
         return GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#EA082F33"), Color.parseColor("#EA12565B"))
+            intArrayOf(th.heroFill, th.cardFill)
         ).apply {
             setStroke(3, strokeColor)
             cornerRadius = radius
@@ -310,6 +315,7 @@ class FloatingMascotService : Service() {
         }
         instance = this
         ModelPack.load(this)
+        refreshTheme()
         miku = MikuAnimator(mascotView)
         miku.onTick = animTick
 
@@ -728,9 +734,10 @@ class FloatingMascotService : Service() {
             return
         }
 
+        refreshTheme()
         val statusText = TextView(this).apply {
-            text = "MIKU OS  •  ${prefs.workMode.uppercase()}"
-            setTextColor(Color.parseColor("#8CF7EB"))
+            text = "${modelTitle()} OS  •  ${prefs.workMode.uppercase()}"
+            setTextColor(Ui.lighten(teal, 0.55f))
             textSize = 13f
             setPadding(4, 0, 4, 10)
         }
@@ -738,31 +745,20 @@ class FloatingMascotService : Service() {
         val input = EditText(this).apply {
             hint = "Напиши команду или вопрос…"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#99D9D4"))
+            setHintTextColor(Ui.lighten(teal, 0.6f) and 0x00FFFFFF or 0x99000000.toInt())
             textSize = 14f
             setPadding(22, 14, 22, 14)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#B3062226"))
-                setStroke(2, Color.parseColor("#8000E5CC"))
+                setColor(th.heroFill)
+                setStroke(3, Color.argb(0x99, Color.red(teal), Color.green(teal), Color.blue(teal)))
                 cornerRadius = 32f
             }
         }
 
-        fun makeSoftBtn(label: String, border: Int, fillHex: String = "#CC0D4247", action: () -> Unit): Button {
-            return Button(this).apply {
-                text = label
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                textSize = 12.5f
-                setPadding(16, 12, 16, 12)
-                minHeight = 0
-                minimumHeight = 0
-                Ui.pressFx(this, border, Color.parseColor(fillHex))
-                setOnClickListener { action() }
-            }
-        }
+        fun makeSoftBtn(label: String, border: Int, fillHex: String = "", action: () -> Unit): FxButton =
+            FxButton.make(this, label, border, Ui.tint(border, fillHex.isNotEmpty()), true, true) { action() }
 
-        fun rowOf(b1: Button, b2: Button): LinearLayout {
+        fun rowOf(b1: View, b2: View): LinearLayout {
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 8, 5, 0) }
@@ -772,7 +768,7 @@ class FloatingMascotService : Service() {
             }
         }
 
-        fun fullRow(b: Button): LinearLayout {
+        fun fullRow(b: View): LinearLayout {
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 0) }
@@ -1427,7 +1423,7 @@ class FloatingMascotService : Service() {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(NotificationChannel(chId, "Miku Маскот", NotificationManager.IMPORTANCE_LOW))
         val notif = Notification.Builder(this, chId)
-            .setContentTitle("Мику 2.0 активна")
+            .setContentTitle((if (ModelPack.active) (ModelPack.name ?: "Мику") else "Мику 2.0") + " активна")
             .setContentText("Тап по Мику — панель, 2× тап — мини-режим")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
