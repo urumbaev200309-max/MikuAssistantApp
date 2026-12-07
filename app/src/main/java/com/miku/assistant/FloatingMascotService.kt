@@ -1445,5 +1445,17 @@ class FloatingMascotService : Service() {
         if (::mascotView.isInitialized) windowManager.removeView(mascotView)
     }
 
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra("start_voice", false) == true) {
+            lastInteractTime = System.currentTimeMillis()
+            isSleeping = false
+            handler.postDelayed({
+                startVoiceInput { spoken -> executeGoal(spoken) }
+            }, 260)
+        }
+        return START_STICKY
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 }

@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -58,6 +59,37 @@ class AssistantAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    private var volDownTime = 0L
+    private var volTriggered = false
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && PrefsManager(this).volumeButtonSummon) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        volDownTime = System.currentTimeMillis()
+                        volTriggered = false
+                    } else if (!volTriggered && System.currentTimeMillis() - volDownTime >= 600L) {
+                        volTriggered = true
+                        val svc = Intent(this, FloatingMascotService::class.java).apply {
+                            putExtra("start_voice", true)
+                        }
+                        startForegroundService(svc)
+                        return true
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (volTriggered) {
+                        volTriggered = false
+                        return true
+                    }
+                }
+            }
+        }
+        return super.onKeyEvent(event)
+    }
+
 
     override fun onDestroy() {
         super.onDestroy()

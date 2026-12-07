@@ -436,6 +436,20 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Микрофон уже разрешён", Toast.LENGTH_SHORT).show()
             }
         })
+        val volSummonCheck = CheckBox(this).apply {
+            text = "🔊 Вызов голосом по удержанию «Громкость −»"
+            setTextColor(Color.parseColor("#07363B"))
+            isChecked = pm.volumeButtonSummon
+            setOnCheckedChangeListener { _, v -> pm.volumeButtonSummon = v }
+        }
+        root.addView(volSummonCheck)
+        root.addView(neonBtn("⚡ Вызов по кнопке Питания (Ассистент)", teal) {
+            try {
+                startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            }
+        })
         root.addView(neonBtn("✨ ВЫЗВАТЬ МИКУ НА ЭКРАН", pink) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Сначала выдайте разрешение поверх окон", Toast.LENGTH_SHORT).show()
