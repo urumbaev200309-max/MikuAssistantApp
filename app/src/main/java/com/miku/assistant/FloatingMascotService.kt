@@ -870,7 +870,7 @@ class FloatingMascotService : Service() {
 
         thread {
             val stepHistory = mutableListOf<String>()
-            var engineMoveReady = false; var guardRejects = 0
+            var engineTapsLeft = 0; var guardRejects = 0; var engineConsec = 0; var lastEngineMove = ""
             try {
                 val acc = AssistantAccessibilityService.instance
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -916,7 +916,19 @@ class FloatingMascotService : Service() {
                         }
                         var engineOut = ""
                         val okSys = when (step.action) {
-                            "engine" -> { engineOut = Engines.run(this, prefs, step.target, step.text); engineMoveReady = engineOut.startsWith("ЛУЧШИЙ ХОД STOCKFISH"); !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен") }
+                            "engine" -> {
+                                engineConsec++
+                                if (engineTapsLeft > 0 && lastEngineMove.isNotBlank()) {
+                                    engineOut = "ПОВТОР: ход уже получен — $lastEngineMove ВЫПОЛНИ его нажатиями, не вызывай engine снова."
+                                } else {
+                                    engineOut = Engines.run(this, prefs, step.target, step.text)
+                                    val got = engineOut.startsWith("ЛУЧШИЙ ХОД STOCKFISH")
+                                    engineTapsLeft = if (got) 2 else 0
+                                    lastEngineMove = if (got) engineOut.substringBefore(" Если король") else ""
+                                    if (engineConsec >= 2) engineOut += " ВНИМАНИЕ: engine вызван несколько раз подряд без хода. Вероятно, сейчас ход СОПЕРНИКА (твоя сторона — цвет фигур внизу доски): сделай wait amount=3000 и перечитай позицию по новому скриншоту; ходи, только когда очередь твоей стороны."
+                                }
+                                !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен")
+                            }
                             "read_notifications" -> { showNotificationDigest(true); true }
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
@@ -924,6 +936,7 @@ class FloatingMascotService : Service() {
                             else -> PhoneControl.execute(this, acc, step)
                         }
                         if (step.action == "engine") showUndertaleSpeech("♟ " + engineOut.substringBefore(" Если король").take(170))
+                        if (step.action != "engine") engineConsec = 0
                         stepHistory.add("${step.action}(${step.target}) -> executed=$okSys" + if (engineOut.isNotBlank()) " | РЕЗУЛЬТАТ ДВИЖКА: $engineOut" else "")
                         if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
                         Thread.sleep(450)
@@ -947,17 +960,20 @@ class FloatingMascotService : Service() {
                         }
                     }
 
-                    // Шахматы: ход разрешён только после ответа Stockfish (модель не должна играть сама)
-                    if (Modules.isOn(prefs, "chess") && Engines.hasStockfish(this) && step.action in setOf("tap_seq", "drag", "sequence")) {
+                    // Шахматы: нажатия по доске разрешены только после ответа Stockfish (модель не должна играть сама)
+                    val boardTap = step.action in setOf("tap_seq", "drag", "sequence") ||
+                        (step.action in setOf("click", "long_press", "double_tap") && step.elementId <= 0 && step.target.isBlank())
+                    if (Modules.isOn(prefs, "chess") && boardTap) {
                         val fgp = acc.foregroundPackageName().lowercase()
                         if (fgp.contains("chess") || fgp.contains("lichess")) {
-                            if (!engineMoveReady) {
+                            if (engineTapsLeft <= 0) {
                                 guardRejects++
                                 stepHistory.add("${step.action} -> ОТКЛОНЕНО: в шахматах ходи ТОЛЬКО по ответу движка. Сначала action=\"engine\", target=\"chess\", text=<FEN позиции>, потом делай его ход.")
                                 if (guardRejects >= 4) { showUndertaleSpeech("Не могу получить ход от движка — останавливаюсь."); break }
                                 Thread.sleep(200); continue
                             }
-                            engineMoveReady = false; guardRejects = 0
+                            engineTapsLeft = if (step.action in setOf("click", "long_press", "double_tap")) engineTapsLeft - 1 else 0
+                            guardRejects = 0; engineConsec = 0
                         }
                     }
 
