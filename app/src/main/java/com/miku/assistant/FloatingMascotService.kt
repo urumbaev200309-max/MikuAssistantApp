@@ -589,67 +589,46 @@ class FloatingMascotService : Service() {
         stopTypingFlag.set(false)
         handler.post {
             if (speechBubble == null) {
-                val tv = TextView(this).apply {
-                    setTextColor(Color.WHITE)
-                    textSize = 14f
-                }
-                val stopBtn = Button(this).apply {
-                    text = "⏹ Стоп"
-                    setTextColor(pink)
-                    setBackgroundColor(Color.TRANSPARENT)
-                    textSize = 11f
-                    setOnClickListener {
-                        stopAll()
-                        tv.text = tv.text.toString() + " ⏹"
-                    }
-                }
-                val closeBubble = Button(this).apply {
-                    text = "✕ Закрыть"
-                    setTextColor(teal)
-                    setBackgroundColor(Color.TRANSPARENT)
-                    textSize = 11f
-                    setOnClickListener { hideSpeechBubble() }
-                }
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    addView(stopBtn)
-                    addView(closeBubble)
-                }
-                val box = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = neonBg(teal, 26f)
-                    setPadding(28, 22, 28, 16)
-                    addView(tv)
-                    addView(row)
-                }
+                refreshTheme()
+                val m = resources.displayMetrics
+                val w = (m.widthPixels * 0.90).toInt()
+                val x0 = (m.widthPixels - w) / 2
+                val box = SpeechBubbleView(this, th.accent, th.accent2, th.heroFill or 0xFF000000.toInt(), modelTitle(),
+                    { stopAll(); speechTextView?.let { it.text = it.text.toString().removeSuffix(" ▍") + " ⏹" } }, { hideSpeechBubble() })
+                box.setMaxTextHeight((m.heightPixels * 0.34).toInt())
+                val mc = mascotParams.x + curSize() / 2
+                val below = mascotParams.y < m.heightPixels * 0.45
+                box.setTail(!below, ((mc - x0).toFloat() / w).coerceIn(0.1f, 0.9f))
+                // высота реплики целиком — чтобы пузырь над Мику не наползал на неё, пока печатается
+                box.textView.text = fullText
+                box.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(m.heightPixels, android.view.View.MeasureSpec.AT_MOST))
+                val fullH = box.measuredHeight
+                box.textView.text = ""
+                val gap = 6
+                val y = (if (below) mascotParams.y + curSize() + gap else mascotParams.y - fullH - gap).coerceIn(40, (m.heightPixels - fullH - 40).coerceAtLeast(40))
                 val lp = WindowManager.LayoutParams(
-                    (resources.displayMetrics.widthPixels * 0.88).toInt(),
+                    w,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    x = (resources.displayMetrics.widthPixels * 0.06).toInt()
-                    y = 75
+                    x = x0
+                    this.y = y
                 }
                 makeDraggable(box, lp)
                 speechBubble = box
-                speechTextView = tv
-                box.scaleX = 0.88f
-                box.scaleY = 0.88f
+                speechTextView = box.textView
                 box.alpha = 0f
                 windowManager.addView(box, lp)
-                box.animate()
-                    .scaleX(1f).scaleY(1f).alpha(1f)
-                    .setDuration(240)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
-                    .start()
+                box.post { box.playIn() }
             }
             speechTextView?.text = ""
             if (prefs.ttsEnabled) speaker.speak(fullText)
             reactToText(fullText)
             speaking = true
+            (speechBubble as? SpeechBubbleView)?.setSpeaking(true)
             updateAnim()
 
             thread {
@@ -659,13 +638,16 @@ class FloatingMascotService : Service() {
                     if (stopTypingFlag.get()) break
                     sb.append(ch)
                     val snap = sb.toString()
-                    handler.post { speechTextView?.text = snap }
+                    handler.post { speechTextView?.text = snap + " ▍" }
                     if (!ch.isWhitespace() && prefs.beepEnabled) {
                         speaker.playBlip(prefs.beepVolume)
                     }
                     Thread.sleep(speed)
                 }
-                handler.post { speaking = false; updateAnim() }
+                handler.post {
+                    speechTextView?.let { it.text = it.text.toString().removeSuffix(" ▍") }
+                    speaking = false; (speechBubble as? SpeechBubbleView)?.setSpeaking(false); updateAnim()
+                }
                 onComplete?.let { handler.post(it) }
             }
         }
@@ -675,11 +657,11 @@ class FloatingMascotService : Service() {
         stopTypingFlag.set(true)
         speaker.stopSpeaking()
         handler.post {
-            speechBubble?.let {
-                windowManager.removeView(it)
-                speechBubble = null
-                speechTextView = null
-            }
+            val b = speechBubble ?: return@post
+            speechBubble = null
+            speechTextView = null
+            val remove = { try { windowManager.removeView(b) } catch (_: Exception) {} }
+            if (b is SpeechBubbleView) b.playOut(remove) else remove()
         }
     }
 
@@ -732,7 +714,7 @@ class FloatingMascotService : Service() {
     /** Круглое меню вокруг Мику: цвета и имя — из текущей модели. */
     private fun toggleRadialMenu() {
         if (panelView == null && (isThinking || speaking)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
-        if (panelView != null) { toggleConsolePanel(); return }
+        if (panelView != null) { dismissPanel(); return }
         refreshTheme()
         val ctx = this
         fun mk(ic: Ic, label: String, a: () -> Unit) = RadialMenu.Item(ic, label, a)
@@ -763,7 +745,7 @@ class FloatingMascotService : Service() {
             mk(Ic.STOP, "Стоп") { dismissPanel(); stopAll(); showUndertaleSpeech("Остановлено!") },
             mk(Ic.CLOSE, "Убрать") { dismissPanel(); stopSelf() }
         )
-        val center = mk(Ic.PLAY, "Команда") { dismissPanel(); toggleConsolePanel() }
+        val center = mk(Ic.PLAY, "Команда") { dismissPanel(); showCommandBar() }
         val menu = RadialMenu(this, items, center, th.accent, th.accent2, th.heroFill or 0xFF000000.toInt(), modelTitle())
         val S = RadialMenu.sizePx(this)
         val m = resources.displayMetrics
@@ -779,220 +761,32 @@ class FloatingMascotService : Service() {
         playFun("wave", 0)
     }
 
-    private fun toggleConsolePanel() {
-        if (panelView == null && (isThinking || speaking)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
-        if (panelView != null) {
-            val closing = panelView
-            panelView = null
-            closing?.animate()?.scaleX(0.88f)?.scaleY(0.88f)?.alpha(0f)?.setDuration(160)?.withEndAction {
-                try { windowManager.removeView(closing) } catch (_: Exception) {}
-            }?.start()
-            updateAnim()
-            return
-        }
-
+    /** Компактная строка ввода команды (вместо старой большой панели). */
+    private fun showCommandBar() {
         refreshTheme()
-        val statusText = TextView(this).apply {
-            text = "${modelTitle()} OS  •  ${prefs.workMode.uppercase()}"
-            setTextColor(Ui.lighten(teal, 0.55f))
-            textSize = 13f
-            setPadding(4, 0, 4, 10)
-        }
-
-        val input = EditText(this).apply {
-            hint = "Напиши команду или вопрос…"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Ui.lighten(teal, 0.6f) and 0x00FFFFFF or 0x99000000.toInt())
-            textSize = 14f
-            setPadding(22, 14, 22, 14)
-            background = GradientDrawable().apply {
-                setColor(th.heroFill)
-                setStroke(3, Color.argb(0x99, Color.red(teal), Color.green(teal), Color.blue(teal)))
-                cornerRadius = 32f
-            }
-        }
-
-        fun makeSoftBtn(label: String, border: Int, fillHex: String = "", action: () -> Unit): FxButton =
-            FxButton.make(this, label, border, Ui.tint(border, fillHex.isNotEmpty()), true, true) { action() }
-
-        fun rowOf(b1: View, b2: View): LinearLayout {
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 8, 5, 0) }
-                val lp2 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(5, 8, 0, 0) }
-                addView(b1, lp1)
-                addView(b2, lp2)
-            }
-        }
-
-        fun fullRow(b: View): LinearLayout {
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 8, 0, 0) }
-                addView(b, lp)
-            }
-        }
-
-        val btnRun = makeSoftBtn("▶ Выполнить", teal, "#D900897B") {
-            val cmd = input.text.toString().trim()
-            if (cmd.isNotEmpty()) {
-                cancelFlag.set(false)
-                windowManager.removeView(panelView)
-                panelView = null
-                executeGoal(cmd)
-            }
-        }
-        val btnVoice = makeSoftBtn("🎤 Голос", pink, "#CC4A1530") {
-            windowManager.removeView(panelView)
-            panelView = null
-            startVoiceInput { spoken -> executeGoal(spoken) }
-        }
-        val btnTorch = makeSoftBtn("🔦 Фонарик", teal) {
-            windowManager.removeView(panelView)
-            panelView = null
-            try {
-                val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
-                val id = cm.cameraIdList.firstOrNull()
-                if (id != null) {
-                    torchOn = !torchOn
-                    cm.setTorchMode(id, torchOn)
-                    showUndertaleSpeech(if (torchOn) "🔦 Фонарик включён!" else "Фонарик выключен.")
-                }
-            } catch (_: Exception) {
-                showUndertaleSpeech("Не удалось переключить фонарик.")
-            }
-        }
-        val btnTimer = makeSoftBtn("⏱ Таймер 25м", pink) {
-            windowManager.removeView(panelView)
-            panelView = null
-            timerEndMs = System.currentTimeMillis() + 25 * 60 * 1000L
-            showUndertaleSpeech("⏱ Запустила таймер фокуса на 25 минут!")
-        }
-        val btnScan = makeSoftBtn("🩺 Скан", teal) {
-            windowManager.removeView(panelView)
-            panelView = null
-            showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(this@FloatingMascotService)))
-        }
-        val btnAudio = makeSoftBtn(if (InternalAudioService.isListening) "🎧 Выкл. звук" else "🎧 Звук", pink) {
-            windowManager.removeView(panelView)
-            panelView = null
-            if (InternalAudioService.isListening) {
-                stopService(Intent(this@FloatingMascotService, InternalAudioService::class.java))
-                showUndertaleSpeech("Перестала слушать звук внутри телефона.")
-            } else {
-                startActivity(Intent(this@FloatingMascotService, AudioCaptureActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-            }
-        }
-        val btnCam = makeSoftBtn("📷 Камера", teal) {
-            windowManager.removeView(panelView)
-            panelView = null
-            executeCameraLook("Расскажи, что ты видишь передо мной?", false)
-        }
-        val btnNotes = makeSoftBtn("📝 Заметки", teal) {
-            val note = input.text.toString().trim()
-            if (note.isNotEmpty()) {
+        val m = resources.displayMetrics
+        val bar = CommandBarView(this, th.accent, th.accent2, th.heroFill or 0xFF000000.toInt(), modelTitle(),
+            { cmd -> dismissPanel(); cancelFlag.set(false); executeGoal(cmd) },
+            { dismissPanel(); startVoiceInput { spoken -> executeGoal(spoken) } },
+            { note ->
                 prefs.quickNotes = (prefs.quickNotes + "\n• " + note).trim()
-                windowManager.removeView(panelView)
-                panelView = null
-                showUndertaleSpeech("Записала!\n" + prefs.quickNotes)
-            } else {
-                showUndertaleSpeech(if (prefs.quickNotes.isBlank()) "Напиши текст и нажми Заметки!" else "Заметки:\n" + prefs.quickNotes)
-            }
-        }
-        val btnClip = makeSoftBtn("📋 Буфер", teal) {
-            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-            if (clip.isNotEmpty()) input.setText("Помоги с текстом: $clip")
-            else statusText.text = "Буфер пуст"
-        }
-        val btnHist = makeSoftBtn("📜 История", teal) {
-            val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
-            showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist)
-        }
-        val btnDance = makeSoftBtn("💃 Танец", pink) {
-            windowManager.removeView(panelView)
-            panelView = null
-            playFun("dance", 6000)
-            showUndertaleSpeech("Танцуем! ♪")
-        }
-        val btnAnims = makeSoftBtn("🎭 Анимации", teal) {
-            windowManager.removeView(panelView)
-            panelView = null
-            runAnimDemo()
-        }
-        val btnNotif = makeSoftBtn("🔔 Уведомления", teal) {
-            windowManager.removeView(panelView)
-            panelView = null
-            thread { showNotificationDigest(true) }
-        }
-        val btnStop = makeSoftBtn("⏹ Стоп", pink) {
-            stopAll()
-            showUndertaleSpeech("Остановлено!")
-        }
-        val btnHide = makeSoftBtn("✖ Убрать", Color.GRAY) { stopSelf() }
-
-        val inner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(rowOf(btnRun, btnVoice))
-            addView(rowOf(btnScan, btnCam))
-            addView(rowOf(btnTorch, btnTimer))
-            addView(rowOf(btnAudio, btnNotes))
-            addView(rowOf(btnClip, btnHist))
-            addView(rowOf(btnDance, btnAnims))
-            addView(fullRow(btnNotif))
-            addView(rowOf(btnStop, btnHide))
-        }
-
-        val maxScrollH = (resources.displayMetrics.heightPixels * 0.48).toInt()
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            isVerticalScrollBarEnabled = true
-            addView(inner)
-        }
-        // Constrain height dynamically after layout
-        scroll.post {
-            if (scroll.height > maxScrollH) {
-                scroll.layoutParams = scroll.layoutParams.apply { height = maxScrollH }
-            }
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = neonBg(teal, 36f)
-            setPadding(22, 20, 22, 20)
-            addView(statusText)
-            addView(input)
-            addView(scroll)
-        }
-
-        val pParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.90).toInt(),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
+                dismissPanel(); showUndertaleSpeech("Записала!\n" + prefs.quickNotes)
+            },
+            { dismissPanel() })
+        val pp = WindowManager.LayoutParams(
+            (m.widthPixels * 0.92).toInt(), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (resources.displayMetrics.widthPixels * 0.05).toInt()
-            y = (resources.displayMetrics.heightPixels * 0.25).toInt()
+            x = (m.widthPixels * 0.04).toInt(); y = (m.heightPixels * 0.18).toInt()
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
         }
-
-        makeDraggable(container, pParams)
-        panelView = container
-        container.scaleX = 0.88f
-        container.scaleY = 0.88f
-        container.alpha = 0f
-        windowManager.addView(container, pParams)
-        container.animate()
-            .scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(240)
-            .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
-            .start()
+        makeDraggable(bar, pp)
+        panelView = bar
+        bar.scaleX = 0.88f; bar.scaleY = 0.88f; bar.alpha = 0f
+        windowManager.addView(bar, pp)
+        bar.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+        bar.input.requestFocus()
     }
 
     private fun askUserConfirm(actionDesc: String): Boolean {
