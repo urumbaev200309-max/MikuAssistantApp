@@ -399,6 +399,20 @@ class MainActivity : AppCompatActivity() {
         val modelStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { modelStatus.text = if (ModelPack.active) "Сейчас: «${ModelPack.name}» (${ModelPack.frames.size} кадров)" else "Сейчас: стандартная Мику" }
         root.addView(modelStatus)
+        root.addView(neonBtn("📚 Мои модели (сохранённые)", teal) {
+            val lib = ModelPack.library(this)
+            if (lib.isEmpty()) { Toast.makeText(this, "Пока пусто: загрузи .json один раз — он сохранится здесь", Toast.LENGTH_LONG).show(); return@neonBtn }
+            val cur = ModelPack.activeId(this)
+            val names = lib.map { (if (it.id == cur) "✅ " else "🎭 ") + it.name }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Выбери модель агента").setItems(names) { _, i ->
+                val err = ModelPack.activate(this, lib[i].id)
+                if (err == null) { Toast.makeText(this, "Теперь это «${lib[i].name}»", Toast.LENGTH_SHORT).show(); recreate() } else Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+            }.setNeutralButton("Удалить…") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Удалить из библиотеки").setItems(lib.map { it.name }.toTypedArray()) { _, j ->
+                    ModelPack.removeSaved(this, lib[j].id); Toast.makeText(this, "Удалено", Toast.LENGTH_SHORT).show(); recreate()
+                }.show()
+            }.setNegativeButton("Закрыть", null).show()
+        })
         root.addView(neonBtn("📥 Загрузить модель (.json)", pink) { pickModel.launch(arrayOf("application/json", "text/plain", "*/*")) })
         root.addView(neonBtn("📋 Скопировать промпт для ИИ (Claude и др.)", teal) {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-model-prompt", ModelPack.AI_PROMPT))

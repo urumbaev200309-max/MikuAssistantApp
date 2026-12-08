@@ -26,6 +26,7 @@ object Painter {
         j.optJSONArray("palette")?.let { a -> for (i in 0 until a.length()) { val o = a.optJSONObject(i) ?: continue; val c = colorOf(o.optString("c")); val p = pt(o); if (c != null && p != null) pal.add(c to p) } }
         val tools = HashMap<String, Point>(); j.optJSONObject("tools")?.let { t -> for (k in t.keys()) pt(t.optJSONObject(k))?.let { tools[k.lowercase()] = it } }
         val sizes = HashMap<String, Point>(); j.optJSONObject("sizes")?.let { t -> for (k in t.keys()) pt(t.optJSONObject(k))?.let { sizes[k.lowercase()] = it } }
+        lastTool = ""; lastSize = ""; lastColor = null
         return Setup(canvas, pal, tools, sizes).also { setup = it }
     }
 
@@ -35,26 +36,30 @@ object Painter {
         dr * dr + dg * dg + db * db
     }?.second
 
-    private fun tap(acc: AssistantAccessibilityService, p: Point?) { if (p != null) { acc.tapAt(p.x, p.y); Thread.sleep(190) } }
+    private var lastTool = ""; private var lastSize = ""; private var lastColor: Int? = null
+    private fun tap(acc: AssistantAccessibilityService, p: Point?) { if (p != null) { acc.tapRaw(p.x, p.y); Thread.sleep(230) } }
 
     /** @return число выполненных слоёв, -1 — нет настроенного холста. */
-    fun run(acc: AssistantAccessibilityService, layers: JSONArray, cancelled: () -> Boolean): Int {
-        val s = setup ?: return -1
-        val cv = s.canvas ?: return -1
+    fun run(acc: AssistantAccessibilityService, layers: JSONArray, fallback: DrawCompiler.Canvas? = null, cancelled: () -> Boolean): Int {
+        val s = setup
+        val cv = s?.canvas ?: fallback ?: return -1
         var done = 0
         for (i in 0 until minOf(layers.length(), 30)) {
             if (cancelled()) break
             val L = layers.optJSONObject(i) ?: continue
             val tool = L.optString("tool", "pen").lowercase()
-            tap(acc, s.tools[tool] ?: if (tool == "brush") s.tools["pen"] else null)
-            L.optString("size").lowercase().takeIf { it.isNotBlank() }?.let { tap(acc, s.sizes[it]) }
-            L.optString("color").takeIf { it.isNotBlank() }?.let { name -> colorOf(name)?.let { c -> tap(acc, nearest(s.palette, c)) } }
+            // инструмент / размер / цвет переключаем только когда они реально меняются
+            if (s != null) {
+                if (tool != lastTool) { tap(acc, s.tools[tool] ?: if (tool == "brush") s.tools["pen"] else null); lastTool = tool }
+                L.optString("size").lowercase().takeIf { it.isNotBlank() && it != lastSize }?.let { tap(acc, s.sizes[it]); lastSize = it }
+                L.optString("color").takeIf { it.isNotBlank() }?.let { name -> colorOf(name)?.let { c -> if (c != lastColor) { tap(acc, nearest(s.palette, c)); lastColor = c } } }
+            }
             if (tool == "fill") {
                 val fp = L.optJSONArray("fill_points")
                 if (fp != null) for (k in 0 until minOf(fp.length(), 40)) {
                     if (cancelled()) break
                     val q = fp.optJSONArray(k) ?: continue
-                    acc.tapAt(cv.x(q.optDouble(0)), cv.y(q.optDouble(1))); Thread.sleep(230)
+                    acc.tapRaw(cv.x(q.optDouble(0)), cv.y(q.optDouble(1))); Thread.sleep(260)
                 }
             } else {
                 val raw = ArrayList<List<Pair<Int, Int>>>()

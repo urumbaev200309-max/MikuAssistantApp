@@ -498,6 +498,13 @@ class AssistantAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
+    /** Точное нажатие БЕЗ притягивания к ближайшей кнопке (для холста и палитры). */
+    fun tapRaw(x: Int, y: Int, ms: Long = 70L): Boolean {
+        if (x <= 0 || y <= 0) return false
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms)).build(), null, null)
+    }
+
     fun swipeOrDrag(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 280L): Boolean {
         if (x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0) return false
         val path = Path().apply {

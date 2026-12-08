@@ -25,6 +25,39 @@ object ModelPack {
     val active: Boolean get() = frames.containsKey("idle")
 
     private fun file(ctx: Context) = File(ctx.filesDir, "custom_model.json")
+    private fun libDir(ctx: Context) = File(ctx.filesDir, "models").also { it.mkdirs() }
+    private fun idx(ctx: Context) = File(libDir(ctx), "index.json")
+
+    class Saved(val id: String, val name: String)
+
+    /** Все сохранённые модели: повторно загружать .json не нужно. */
+    fun library(ctx: Context): List<Saved> = try {
+        val o = JSONObject(if (idx(ctx).exists()) idx(ctx).readText() else "{}")
+        o.keys().asSequence().map { Saved(it, o.optString(it)) }.filter { File(libDir(ctx), "$it.json").exists() }.toList().sortedBy { it.name.lowercase() }
+    } catch (_: Exception) { emptyList() }
+
+    fun activeId(ctx: Context): String = ctx.getSharedPreferences("miku_models", Context.MODE_PRIVATE).getString("active", "") ?: ""
+    private fun setActive(ctx: Context, id: String) = ctx.getSharedPreferences("miku_models", Context.MODE_PRIVATE).edit().putString("active", id).apply()
+
+    private fun saveToLibrary(ctx: Context, json: String, name: String): String {
+        val id = (name.lowercase().replace(Regex("[^a-z0-9а-яё]+"), "_").trim('_').take(24).ifBlank { "model" }) + "_" + Integer.toHexString(json.hashCode())
+        File(libDir(ctx), "$id.json").writeText(json)
+        val o = try { JSONObject(if (idx(ctx).exists()) idx(ctx).readText() else "{}") } catch (_: Exception) { JSONObject() }
+        o.put(id, name); idx(ctx).writeText(o.toString())
+        return id
+    }
+
+    /** Переключиться на сохранённую модель. @return null — успех. */
+    fun activate(ctx: Context, id: String): String? = try {
+        val txt = File(libDir(ctx), "$id.json").readText()
+        val parsed = parse(txt); file(ctx).writeText(txt); swap(parsed); setActive(ctx, id); null
+    } catch (e: Exception) { "Не удалось открыть модель: ${e.message?.take(80)}" }
+
+    fun removeSaved(ctx: Context, id: String) {
+        File(libDir(ctx), "$id.json").delete()
+        try { val o = JSONObject(idx(ctx).readText()); o.remove(id); idx(ctx).writeText(o.toString()) } catch (_: Exception) {}
+        if (activeId(ctx) == id) { setActive(ctx, ""); reset(ctx) }
+    }
 
     /** Самый частый яркий цвет кадра idle — основа цветовой гаммы приложения. */
     fun dominantColor(): Int? {
@@ -61,7 +94,10 @@ object ModelPack {
     fun load(ctx: Context) {
         val f = file(ctx)
         if (!f.exists()) return
-        try { swap(parse(f.readText())) } catch (_: Exception) { reset(ctx) }
+        try {
+            val txt = f.readText(); val p = parse(txt); swap(p)
+            if (activeId(ctx).isBlank() || !File(libDir(ctx), activeId(ctx) + ".json").exists()) setActive(ctx, saveToLibrary(ctx, txt, p.name ?: "Модель"))
+        } catch (_: Exception) { reset(ctx) }
     }
 
     /** @return null — успех, иначе текст ошибки для пользователя. */
@@ -71,13 +107,14 @@ object ModelPack {
             val parsed = parse(json)
             file(ctx).writeText(json)
             swap(parsed)
+            setActive(ctx, saveToLibrary(ctx, json, parsed.name ?: "Модель"))
             null
         } catch (e: IllegalArgumentException) { e.message ?: "Неверный формат модели." }
         catch (e: Exception) { "Не удалось прочитать файл: ${e.message?.take(80)}" }
     }
 
     fun reset(ctx: Context) {
-        file(ctx).delete()
+        file(ctx).delete(); setActive(ctx, "")
         swap(Parsed(null, emptyMap(), emptyMap()))
     }
 

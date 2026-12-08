@@ -374,7 +374,7 @@ class FloatingMascotService : Service() {
                         } else {
                             handler.postDelayed({
                                 if (System.currentTimeMillis() - lastTapTime >= 270L) {
-                                    toggleConsolePanel()
+                                    toggleRadialMenu()
                                 }
                             }, 280L)
                         }
@@ -720,6 +720,63 @@ class FloatingMascotService : Service() {
             }
             speechRecognizer?.startListening(intent)
         }
+    }
+
+    private fun dismissPanel() {
+        val v = panelView ?: return
+        panelView = null
+        try { windowManager.removeView(v) } catch (_: Exception) {}
+        updateAnim()
+    }
+
+    /** Круглое меню вокруг Мику: цвета и имя — из текущей модели. */
+    private fun toggleRadialMenu() {
+        if (panelView == null && (isThinking || speaking)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
+        if (panelView != null) { toggleConsolePanel(); return }
+        refreshTheme()
+        val ctx = this
+        fun mk(ic: Ic, label: String, a: () -> Unit) = RadialMenu.Item(ic, label, a)
+        val items = listOf(
+            mk(Ic.MIC, "Голос") { dismissPanel(); startVoiceInput { spoken -> executeGoal(spoken) } },
+            mk(Ic.TORCH, "Фонарь") { dismissPanel()
+                try {
+                    val cm = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                    val id = cm.cameraIdList.firstOrNull()
+                    if (id != null) { torchOn = !torchOn; cm.setTorchMode(id, torchOn); showUndertaleSpeech(if (torchOn) "🔦 Фонарик включён!" else "Фонарик выключен.") }
+                } catch (_: Exception) { showUndertaleSpeech("Не удалось переключить фонарик.") } },
+            mk(Ic.TIMER, "Таймер") { dismissPanel(); timerEndMs = System.currentTimeMillis() + 25 * 60 * 1000L; showUndertaleSpeech("⏱ Запустила таймер фокуса на 25 минут!") },
+            mk(Ic.SCAN, "Скан") { dismissPanel(); showUndertaleSpeech(PhoneMonitor.formatReport(PhoneMonitor.scan(ctx))) },
+            mk(Ic.CAMERA, "Камера") { dismissPanel(); executeCameraLook("Расскажи, что ты видишь передо мной?", false) },
+            mk(Ic.SOUND, "Звук") { dismissPanel()
+                if (InternalAudioService.isListening) { stopService(Intent(ctx, InternalAudioService::class.java)); showUndertaleSpeech("Перестала слушать звук внутри телефона.") }
+                else startActivity(Intent(ctx, AudioCaptureActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }) },
+            mk(Ic.NOTE, "Заметки") { dismissPanel(); showUndertaleSpeech(if (prefs.quickNotes.isBlank()) "Заметок пока нет. Открой «Команду» и напиши текст!" else "Заметки:\n" + prefs.quickNotes) },
+            mk(Ic.CLIP, "Буфер") { dismissPanel()
+                val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                if (clip.isNotEmpty()) executeGoal("Помоги с текстом: $clip") else showUndertaleSpeech("Буфер пуст.") },
+            mk(Ic.HISTORY, "История") { dismissPanel()
+                val hist = prefs.getHistory().takeLast(6).joinToString("\n") { "${it.first}: ${it.second}" }
+                showUndertaleSpeech(if (hist.isBlank()) "История пока пуста." else hist) },
+            mk(Ic.DANCE, "Танец") { dismissPanel(); playFun("dance", 6000); showUndertaleSpeech("Танцуем! ♪") },
+            mk(Ic.MASK, "Эмоции") { dismissPanel(); runAnimDemo() },
+            mk(Ic.BELL, "Уведом.") { dismissPanel(); thread { showNotificationDigest(true) } },
+            mk(Ic.STOP, "Стоп") { dismissPanel(); stopAll(); showUndertaleSpeech("Остановлено!") },
+            mk(Ic.CLOSE, "Убрать") { dismissPanel(); stopSelf() }
+        )
+        val center = mk(Ic.PLAY, "Команда") { dismissPanel(); toggleConsolePanel() }
+        val menu = RadialMenu(this, items, center, th.accent, th.accent2, th.heroFill or 0xFF000000.toInt(), modelTitle())
+        val S = RadialMenu.sizePx(this)
+        val m = resources.displayMetrics
+        val mc = mascotParams.x + curSize() / 2; val my = mascotParams.y + curSize() / 2
+        val pp = WindowManager.LayoutParams(S, S, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (mc - S / 2).coerceIn(0, (m.widthPixels - S).coerceAtLeast(0)); y = (my - S / 2).coerceIn(0, (m.heightPixels - S).coerceAtLeast(0))
+        }
+        panelView = menu
+        menu.alpha = 0f; menu.scaleX = 0.6f; menu.scaleY = 0.6f
+        windowManager.addView(menu, pp)
+        menu.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
+        playFun("wave", 0)
     }
 
     private fun toggleConsolePanel() {
@@ -1173,7 +1230,7 @@ class FloatingMascotService : Service() {
                         "paint" -> {
                             val la = if (step.layersJson.isNotBlank()) org.json.JSONArray(step.layersJson) else null
                             if (la == null) false else {
-                                val n = unblocked(60L, 200L) { Painter.run(acc, la) { cancelFlag.get() } }
+                                val n = unblocked(60L, 200L) { Painter.run(acc, la, if (step.canvas.size == 4) DrawCompiler.Canvas(step.canvas[0], step.canvas[1], step.canvas[2], step.canvas[3]) else null) { cancelFlag.get() } }
                                 if (n < 0) { showUndertaleSpeech("Сначала нужно найти холст и инструменты — делаю настройку рисования."); false } else n > 0
                             }
                         }
