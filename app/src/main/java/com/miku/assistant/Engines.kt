@@ -8,9 +8,16 @@ import java.util.concurrent.TimeUnit
 
 /** Настоящие движки для модулей: Stockfish (UCI-процесс) и встроенные решатели настольных игр. */
 object Engines {
-    fun stockfishFile(ctx: Context): File? =
-        File(ctx.applicationInfo.nativeLibraryDir, "libstockfish.so").takeIf { it.exists() && it.length() > 100_000 }
+    fun stockfishFile(ctx: Context): File? {
+        val dir = File(ctx.applicationInfo.nativeLibraryDir)
+        return dir.listFiles()?.firstOrNull { it.name.contains("stockfish", true) && it.length() > 100_000 }
+    }
 
+    private fun diag(ctx: Context): String {
+        val dir = File(ctx.applicationInfo.nativeLibraryDir)
+        val files = dir.listFiles()?.joinToString { "${it.name}(${it.length() / 1024}KB)" } ?: "папка недоступна"
+        return "ABI телефона: ${android.os.Build.SUPPORTED_ABIS.joinToString("/")}; в папке нативных библиотек: [$files]"
+    }
     fun hasStockfish(ctx: Context) = stockfishFile(ctx) != null
 
     /** target: chess | tictactoe | connect4 | sudoku; text — позиция. Возвращает текст результата для агента. */
@@ -38,7 +45,7 @@ object Engines {
     }
 
     fun chess(ctx: Context, fenIn: String): String {
-        val exe = stockfishFile(ctx) ?: return "ОШИБКА: Stockfish не вшит в эту сборку (нет libstockfish.so). Скажи пользователю пересобрать приложение через GitHub Actions."
+        val exe = stockfishFile(ctx) ?: return "ОШИБКА: Stockfish не найден в приложении. ${diag(ctx)}"
         var fen = fenIn.trim().replace(Regex("\\s+"), " ")
         if (!fen.contains(' ')) fen += " w - - 0 1"
         if (fen.split(' ').size == 2) fen += " - - 0 1"
