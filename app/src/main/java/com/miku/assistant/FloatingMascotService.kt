@@ -913,14 +913,16 @@ class FloatingMascotService : Service() {
                             showUndertaleSpeech("Хорошо, отменяю!")
                             break
                         }
+                        var engineOut = ""
                         val okSys = when (step.action) {
+                            "engine" -> { engineOut = Engines.run(this, prefs, step.target, step.text); !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен") }
                             "read_notifications" -> { showNotificationDigest(true); true }
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
                             "game_setup" -> denormSetup(step.setupJson, dw, dh)?.let { GameControls.set(it); true } ?: false
                             else -> PhoneControl.execute(this, acc, step)
                         }
-                        stepHistory.add("${step.action}(${step.target}) -> executed=$okSys")
+                        stepHistory.add("${step.action}(${step.target}) -> executed=$okSys" + if (engineOut.isNotBlank()) " | РЕЗУЛЬТАТ ДВИЖКА: $engineOut" else "")
                         if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
                         Thread.sleep(450)
                         continue

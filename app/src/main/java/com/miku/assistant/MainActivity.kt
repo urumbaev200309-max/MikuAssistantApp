@@ -499,8 +499,6 @@ class MainActivity : AppCompatActivity() {
             modulesPage?.let { pages.removeView(it) }
             val pg = ModulesUi.build(this, th, PrefsManager(this),
                 { pickModule.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-module-prompt", Modules.AI_PROMPT))
-                  Toast.makeText(this, "Скопировано. Допиши тему модуля, отправь ИИ и сохрани ответ как .json", Toast.LENGTH_LONG).show() },
                 { buildModules() })
             pg.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(th.bg0, th.bg1, th.bg2))
             pg.visibility = if (modulesPage?.visibility == View.VISIBLE) View.VISIBLE else View.GONE

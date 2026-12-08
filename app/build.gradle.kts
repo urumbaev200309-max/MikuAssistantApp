@@ -20,6 +20,12 @@ android {
             isMinifyEnabled = false
         }
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true               // libstockfish.so должен лежать на диске, чтобы его можно было запустить
+            keepDebugSymbols += "**/libstockfish.so" // не «стрипать» исполняемый файл движка
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
