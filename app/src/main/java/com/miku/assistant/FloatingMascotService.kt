@@ -870,6 +870,7 @@ class FloatingMascotService : Service() {
 
         thread {
             val stepHistory = mutableListOf<String>()
+            var engineMoveReady = false; var guardRejects = 0
             try {
                 val acc = AssistantAccessibilityService.instance
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -896,7 +897,7 @@ class FloatingMascotService : Service() {
                     if (step.remember.isNotBlank()) prefs.addFact(step.remember)
                     if (step.emotion.isNotBlank()) playEmotion(step.emotion)
 
-                    if (step.reply.isNotBlank()) {
+                    if (step.reply.isNotBlank() && step.action != "engine") {
                         showUndertaleSpeech(step.reply)
                         prefs.appendHistory("Мику", step.reply)
                     }
@@ -915,13 +916,14 @@ class FloatingMascotService : Service() {
                         }
                         var engineOut = ""
                         val okSys = when (step.action) {
-                            "engine" -> { engineOut = Engines.run(this, prefs, step.target, step.text); !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен") }
+                            "engine" -> { engineOut = Engines.run(this, prefs, step.target, step.text); engineMoveReady = engineOut.startsWith("ЛУЧШИЙ ХОД STOCKFISH"); !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен") }
                             "read_notifications" -> { showNotificationDigest(true); true }
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
                             "game_setup" -> denormSetup(step.setupJson, dw, dh)?.let { GameControls.set(it); true } ?: false
                             else -> PhoneControl.execute(this, acc, step)
                         }
+                        if (step.action == "engine") showUndertaleSpeech("♟ " + engineOut.substringBefore(" Если король").take(170))
                         stepHistory.add("${step.action}(${step.target}) -> executed=$okSys" + if (engineOut.isNotBlank()) " | РЕЗУЛЬТАТ ДВИЖКА: $engineOut" else "")
                         if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
                         Thread.sleep(450)
@@ -942,6 +944,20 @@ class FloatingMascotService : Service() {
                         if (!askUserConfirm("${step.action}: ${step.target} ${step.text}")) {
                             showUndertaleSpeech("Хорошо, отменяю!")
                             break
+                        }
+                    }
+
+                    // Шахматы: ход разрешён только после ответа Stockfish (модель не должна играть сама)
+                    if (Modules.isOn(prefs, "chess") && Engines.hasStockfish(this) && step.action in setOf("tap_seq", "drag", "sequence")) {
+                        val fgp = acc.foregroundPackageName().lowercase()
+                        if (fgp.contains("chess") || fgp.contains("lichess")) {
+                            if (!engineMoveReady) {
+                                guardRejects++
+                                stepHistory.add("${step.action} -> ОТКЛОНЕНО: в шахматах ходи ТОЛЬКО по ответу движка. Сначала action=\"engine\", target=\"chess\", text=<FEN позиции>, потом делай его ход.")
+                                if (guardRejects >= 4) { showUndertaleSpeech("Не могу получить ход от движка — останавливаюсь."); break }
+                                Thread.sleep(200); continue
+                            }
+                            engineMoveReady = false; guardRejects = 0
                         }
                     }
 
