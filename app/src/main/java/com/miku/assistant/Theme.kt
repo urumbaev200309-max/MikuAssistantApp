@@ -13,6 +13,8 @@ object Theme {
         (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt())
     fun alpha(c: Int, a: Int) = Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
 
+    fun agentName(): String = if (ModelPack.active) ModelPack.name?.takeIf { it.isNotBlank() } ?: "Мику" else "Мику"
+
     fun compute(): C {
         val base = ModelPack.dominantColor() ?: Color.parseColor("#00E5CC")
         val h = FloatArray(3); Color.colorToHSV(base, h)

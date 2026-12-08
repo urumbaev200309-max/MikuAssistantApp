@@ -42,6 +42,15 @@ class MainActivity : AppCompatActivity() {
             else AlertDialog.Builder(this).setTitle("Не удалось загрузить модель").setMessage(err + "\n\nПодсказка: скопируй промпт для ИИ в этом разделе — он выдаст файл правильного формата.").setPositiveButton("Ок", null).show()
         } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
     }
+    private var modulesRebuild: (() -> Unit)? = null
+    private val pickModule = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val txt = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val err = Modules.importJson(PrefsManager(this), txt)
+            Toast.makeText(this, err ?: "Модуль подключён и включён!", Toast.LENGTH_LONG).show()
+            if (err == null) modulesRebuild?.invoke()
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
     private val saveTemplate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
             val txt = assets.open("sample_model.json").bufferedReader().use { it.readText() }
@@ -93,7 +102,7 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 48, 40, 64)
+            setPadding(40, 48, 40, 300)
         }
 
         fun header(txt: String): TextView = TextView(this).apply {
@@ -102,6 +111,8 @@ class MainActivity : AppCompatActivity() {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(4, 36, 0, 10)
+            compoundDrawablePadding = 16
+            setCompoundDrawablesRelativeWithIntrinsicBounds(GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(teal, pink)).apply { setSize(9, 44); cornerRadius = 6f }, null, null, null)
         }
 
         fun styledInput(hintText: String, value: String): EditText = EditText(this).apply {
@@ -477,6 +488,35 @@ class MainActivity : AppCompatActivity() {
         })
 
         scroll.addView(root)
-        setContentView(scroll)
+
+        // ── вкладки: Главная / Модули ──
+        val shell = android.widget.FrameLayout(this)
+        val pages = android.widget.FrameLayout(this)
+        pages.addView(scroll)
+        val tabDark = Theme.mix(th.accent, Color.BLACK, 0.8f)
+        var modulesPage: View? = null
+        fun buildModules() {
+            modulesPage?.let { pages.removeView(it) }
+            val pg = ModulesUi.build(this, th, PrefsManager(this),
+                { pickModule.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-module-prompt", Modules.AI_PROMPT))
+                  Toast.makeText(this, "Скопировано. Допиши тему модуля, отправь ИИ и сохрани ответ как .json", Toast.LENGTH_LONG).show() },
+                { buildModules() })
+            pg.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(th.bg0, th.bg1, th.bg2))
+            pg.visibility = if (modulesPage?.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+            modulesPage = pg; pages.addView(pg, 1)
+        }
+        modulesRebuild = { buildModules() }
+        buildModules()
+        val tabs = TabBar(this, listOf(Ic.GEAR to "Главная", Ic.PLUG to "Модули"), th.accent, th.accent2, tabDark) { i ->
+            val show = if (i == 0) scroll else modulesPage!!; val hide = if (i == 0) modulesPage!! else scroll
+            hide.animate().alpha(0f).setDuration(120).withEndAction { hide.visibility = View.GONE; hide.alpha = 1f }.start()
+            show.alpha = 0f; show.visibility = View.VISIBLE; show.translationX = if (i == 0) -40f else 40f
+            show.animate().alpha(1f).translationX(0f).setDuration(260).start()
+        }
+        shell.addView(pages, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val dd = resources.displayMetrics.density
+        shell.addView(tabs, android.widget.FrameLayout.LayoutParams((240 * dd).toInt(), (64 * dd).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (18 * dd).toInt() })
+        setContentView(shell)
     }
 }

@@ -7,6 +7,13 @@ import org.json.JSONObject
 class PrefsManager(context: Context) {
     private val prefs = context.getSharedPreferences("miku_prefs", Context.MODE_PRIVATE)
 
+    var modulesInstalled: Set<String>
+        get() = prefs.getStringSet("modules_on", emptySet())?.toSet() ?: emptySet()
+        set(v) = prefs.edit().putStringSet("modules_on", v).apply()
+    var customModules: String
+        get() = prefs.getString("modules_custom", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("modules_custom", v).apply()
+
     var provider: String
         get() = prefs.getString("provider", "gemini") ?: "gemini"
         set(v) = prefs.edit().putString("provider", v).apply()
