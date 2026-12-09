@@ -684,7 +684,17 @@ class FloatingMascotService : Service() {
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
-                        showUndertaleSpeech("Не расслышала (код $error). Попробуйте ещё раз.")
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                                "Сервис речи Google оборвал связь (код 11). Проверь интернет/VPN или скачай офлайн-пакет русского языка в настройках Google."
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                "Нет разрешения на микрофон."
+                            SpeechRecognizer.ERROR_NO_MATCH,
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                "Не расслышала речь, попробуй сказать чуть громче."
+                            else -> "Не расслышала (код $error). Попробуй ещё раз."
+                        }
+                        showUndertaleSpeech(msg)
                     }
                     override fun onResults(results: Bundle?) {
                         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)

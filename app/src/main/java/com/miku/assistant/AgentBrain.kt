@@ -298,18 +298,30 @@ object AgentBrain {
         }
         val errMsg = lastEx?.message.orEmpty()
         if (errMsg.contains("503") || errMsg.contains("429")) {
-            return AgentStep("done", reply = "Серверы сейчас перегружены желающими! Давай попробуем ещё раз через пару секунд!")
+            return AgentStep("done", reply = "Серверы сейчас перегружены (лимит запросов). Попробуем через пару секунд!")
         }
-        return AgentStep("done", reply = "Ой-ой, что-то не получилось распознать... Скажи мне ещё разок!")
+        if (errMsg.contains("HTTP 401") || errMsg.contains("HTTP 403")) {
+            return AgentStep("done", reply = "API-ключ не подошёл или сервис заблокирован в регионе (проверь ключ или VPN).")
+        }
+        if (errMsg.contains("HTTP 400") || errMsg.contains("HTTP 404")) {
+            return AgentStep("done", reply = "Провайдер отклонил модель или запрос (${errMsg.take(90)}). Проверь модель в настройках!")
+        }
+        return AgentStep("done", reply = "Ошибка ответа ИИ: ${errMsg.ifBlank { "не удалось разобрать JSON" }.take(110)}")
     }
 
     private fun callModel(prefs: PrefsManager, prompt: String, screenB64: String?, expectJson: Boolean): String {
         val key = prefs.apiKey.trim()
         val pr = Providers.byId(prefs.provider)
-        if (pr.id == "gemini") return callGemini(key, prefs.modelName.ifBlank { pr.model }, prompt, screenB64, expectJson)
+        val savedModel = prefs.modelName.trim()
+        val model = if (pr.id != "gemini" && savedModel.startsWith("gemini", ignoreCase = true)) {
+            pr.model.ifBlank { "gpt-4o-mini" }
+        } else {
+            savedModel.ifBlank { pr.model.ifBlank { "gpt-4o-mini" } }
+        }
+        if (pr.id == "gemini") return callGemini(key, model, prompt, screenB64, expectJson)
         val legacy = pr.id == "openai" && prefs.customUrl.isNotBlank() && !prefs.customUrl.contains("openrouter.ai")
         val url = if (legacy || pr.url.isBlank()) prefs.customUrl else pr.url
-        return callOpenAiCompatible(url, key, prefs.modelName.ifBlank { pr.model.ifBlank { "gpt-4o-mini" } }, prompt, screenB64)
+        return callOpenAiCompatible(url, key, model, prompt, screenB64)
     }
 
     private fun extractJsonObject(raw: String): String {
@@ -351,25 +363,38 @@ object AgentBrain {
     }
 
     private fun callOpenAiCompatible(url: String, apiKey: String, model: String, prompt: String, screenB64: String?): String {
-        val content: Any = if (!screenB64.isNullOrBlank()) {
-            JSONArray()
-                .put(JSONObject().put("type", "text").put("text", prompt))
-                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenB64")))
-        } else {
-            prompt
+        fun send(withImage: Boolean): String {
+            val content: Any = if (withImage && !screenB64.isNullOrBlank()) {
+                JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", prompt))
+                    .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenB64")))
+            } else {
+                prompt
+            }
+            val body = JSONObject().apply {
+                put("model", model)
+                put("messages", JSONArray().put(
+                    JSONObject().put("role", "user").put("content", content)
+                ))
+            }
+            val res = postJson(url, body.toString(), mapOf("Authorization" to "Bearer $apiKey"))
+            val root = JSONObject(res)
+            return root.getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+                .getString("content")
         }
-        val body = JSONObject().apply {
-            put("model", model)
-            put("messages", JSONArray().put(
-                JSONObject().put("role", "user").put("content", content)
-            ))
+
+        return try {
+            send(withImage = !screenB64.isNullOrBlank())
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (!screenB64.isNullOrBlank() && (msg.contains("HTTP 400") || msg.contains("HTTP 422"))) {
+                send(withImage = false)
+            } else {
+                throw e
+            }
         }
-        val res = postJson(url, body.toString(), mapOf("Authorization" to "Bearer $apiKey"))
-        val root = JSONObject(res)
-        return root.getJSONArray("choices")
-            .getJSONObject(0)
-            .getJSONObject("message")
-            .getString("content")
     }
 
     private fun postJson(urlStr: String, jsonBody: String, headers: Map<String, String>): String {

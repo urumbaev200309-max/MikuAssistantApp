@@ -27,7 +27,7 @@ class PrefsManager(context: Context) {
         set(v) = prefs.edit().putString("custom_url", v).apply()
 
     var modelName: String
-        get() = prefs.getString("model_name", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
+        get() = prefs.getString("model_name", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite"
         set(v) = prefs.edit().putString("model_name", v).apply()
 
     // Несколько сохранённых профилей ключей (провайдер + ключ + модель)

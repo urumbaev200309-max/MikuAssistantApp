@@ -8,7 +8,7 @@ object Providers {
     class P(val id: String, val label: String, val url: String, val model: String)
 
     val all = listOf(
-        P("gemini", "Google Gemini", "", "gemini-3.5-flash-lite"),
+        P("gemini", "Google Gemini", "", "gemini-2.5-flash-lite"),
         P("groq", "Groq (быстрый)", "https://api.groq.com/openai/v1/chat/completions", "meta-llama/llama-4-scout-17b-16e-instruct"),
         P("openrouter", "OpenRouter", "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"),
         P("openai", "OpenAI", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"),
