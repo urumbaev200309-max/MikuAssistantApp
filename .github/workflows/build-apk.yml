@@ -33,7 +33,16 @@ jobs:
           echo "Size: $SIZE"
           if [ "$SIZE" -lt 5000000 ]; then echo "Stockfish binary too small / wrong file"; find sf -type f; exit 1; fi
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+      - name: Show build errors
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^e: ' build.log | head -15 | sed -E 's#file:///[^ ]*/java/com/miku/assistant/##' | while IFS= read -r l; do echo "::error::$l"; done || true
+          grep -A6 'What went wrong' build.log | head -10 | while IFS= read -r l; do echo "::error::$l"; done || true
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
