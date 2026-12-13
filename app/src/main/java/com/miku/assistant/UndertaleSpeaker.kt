@@ -31,8 +31,11 @@ class UndertaleSpeaker(context: Context) {
     /** Короткая проверка голоса из настроек. */
     fun demo() {
         val txt = "Привет! Я Мику, рада тебя слышать!"
-        speak(txt)
-        thread { for (ch in txt) { if (!ch.isWhitespace()) playChar(ch, 80); Thread.sleep(55) } }
+        if (VoiceEngine.mode == "http" || VoiceEngine.mode == "system") {
+            speak(txt)
+        } else {
+            thread { for (ch in txt) { if (!ch.isWhitespace()) playChar(ch, 85); Thread.sleep(62) } }
+        }
     }
 
     fun playBlip(volumePercent: Int) {

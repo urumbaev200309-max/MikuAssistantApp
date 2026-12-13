@@ -16,15 +16,16 @@ import kotlin.concurrent.thread
 
 /**
  * Голос Мику. Режимы:
- *  builtin — встроенная озвучка (сгенерированные «чирпы» по буквам) + слегка повышенный системный TTS;
+ *  builtin — встроенная вокалоид-озвучка по слогам/буквам + лёгкий высокий системный TTS;
  *  samples — свои звуки из голосового пака (по буквам/классам, питч меняется по тексту);
  *  system  — системный TTS со своими параметрами (высота, скорость, язык, имя голоса);
- *  http    — внешний TTS по API (текст ответа уходит на указанный в паке адрес).
- * Пак — один JSON-файл формата "miku-voice" (см. TEMPLATE / AI_PROMPT).
+ *  http    — внешний TTS по API (включая Fish Audio, ElevenLabs, OpenAI TTS и др.);
+ *  fish    — упрощённый конфиг специально для Fish Audio (достаточно api_key и voice_id).
  */
 object VoiceEngine {
     @Volatile var name: String? = null
     @Volatile var mode: String = "builtin"
+    @Volatile var lastError: String = ""
     private var sp: SoundPool? = null
     private var ctx: Context? = null
     private val builtin = HashMap<String, Int>()
@@ -36,6 +37,9 @@ object VoiceEngine {
     @Volatile private var player: MediaPlayer? = null
     @Volatile private var cancelled = false
     private var tick = 0
+
+    // Пентатоника вокалоида (C5 major / A minor) — звучит мелодично, а не как случайный писк
+    private val VOCALOID_SCALE = floatArrayOf(0.944f, 1.000f, 1.059f, 1.122f, 1.189f, 1.260f, 1.335f)
 
     private fun file(c: Context) = File(c.filesDir, "custom_voice.json")
     private fun dir(c: Context) = File(c.filesDir, "voice_samples")
@@ -58,7 +62,7 @@ object VoiceEngine {
     /** null — успех, иначе текст ошибки. */
     fun install(c: Context, json: String): String? {
         if (json.length > 8_000_000) return "Файл слишком большой (максимум ~8 МБ)."
-        return try { apply(c, json); file(c).writeText(json); null }
+        return try { apply(c, json); file(c).writeText(json); lastError = ""; null }
         catch (e: IllegalArgumentException) { clearPack(); file(c).delete(); e.message ?: "Неверный формат голоса." }
         catch (e: Exception) { clearPack(); file(c).delete(); "Не удалось прочитать файл: ${e.message?.take(80)}" }
     }
@@ -67,7 +71,7 @@ object VoiceEngine {
     fun installFromAudio(c: Context, bytes: ByteArray, title: String): String? {
         if (bytes.size > 1_500_000) return "Звук слишком длинный: нужен короткий файл (до ~1,5 МБ, лучше 0,1–0,5 секунды)."
         val j = JSONObject().put("format", "miku-voice").put("version", 1).put("name", title.take(40)).put("mode", "samples")
-            .put("samples", JSONObject().put("default", Base64.encodeToString(bytes, Base64.NO_WRAP))).put("variation", 0.18)
+            .put("samples", JSONObject().put("default", Base64.encodeToString(bytes, Base64.NO_WRAP))).put("variation", 0.16)
         return install(c, j.toString())
     }
 
@@ -76,17 +80,32 @@ object VoiceEngine {
     private fun clearPack() {
         samples.values.forEach { sp?.unload(it) }; samples.clear()
         ctx?.let { dir(it).deleteRecursively() }
-        mode = "builtin"; name = null; http = null; sysPitch = 1f; sysRate = 1f; sysVoice = ""; sysLang = "ru-RU"; basePitch = 1f; variation = 0.15f
+        mode = "builtin"; name = null; http = null; lastError = ""
+        sysPitch = 1f; sysRate = 1f; sysVoice = ""; sysLang = "ru-RU"; basePitch = 1f; variation = 0.15f
     }
 
     private fun apply(c: Context, json: String) {
         val j = try { JSONObject(json) } catch (_: Exception) { throw IllegalArgumentException("Это не JSON-файл.") }
         if (j.optString("format") != "miku-voice") throw IllegalArgumentException("Нет поля \"format\": \"miku-voice\".")
-        val m = j.optString("mode", "system")
-        if (m !in listOf("samples", "http", "system")) throw IllegalArgumentException("mode должен быть samples, http или system.")
+        val rawMode = j.optString("mode", "system").lowercase()
+        if (rawMode !in listOf("samples", "http", "system", "fish")) throw IllegalArgumentException("mode должен быть fish, http, samples или system.")
         clearPack()
+        var m = rawMode
         var newHttp: JSONObject? = null
-        if (m == "samples") {
+        if (rawMode == "fish") {
+            val apiKey = j.optString("api_key").ifBlank { j.optJSONObject("fish")?.optString("api_key").orEmpty() }.trim()
+            val voiceId = j.optString("voice_id").ifBlank { j.optString("reference_id") }.ifBlank { j.optJSONObject("fish")?.optString("reference_id").orEmpty() }.trim()
+            val fishModel = j.optString("fish_model").ifBlank { j.optJSONObject("fish")?.optString("model").orEmpty() }.ifBlank { "s1" }
+            if (apiKey.isBlank() || voiceId.isBlank()) throw IllegalArgumentException("Для Fish Audio нужны поля \"api_key\" и \"voice_id\" (или \"reference_id\").")
+            newHttp = JSONObject()
+                .put("url", "https://api.fish.audio/v1/tts")
+                .put("method", "POST")
+                .put("headers", JSONObject().put("Authorization", "Bearer $apiKey").put("model", fishModel))
+                .put("body", JSONObject().put("text", "{text}").put("reference_id", voiceId).put("format", "mp3"))
+                .put("response", "audio")
+                .put("format", "mp3")
+            m = "http"
+        } else if (rawMode == "samples") {
             val s = j.optJSONObject("samples") ?: throw IllegalArgumentException("Нет блока \"samples\".")
             if (s.length() == 0 || s.length() > 60) throw IllegalArgumentException("Нужно от 1 до 60 звуков.")
             dir(c).mkdirs()
@@ -99,7 +118,7 @@ object VoiceEngine {
                 val f = File(dir(c), "s${samples.size}.$ext"); f.writeBytes(bytes)
                 samples[key.lowercase()] = sp!!.load(f.absolutePath, 1)
             }
-        } else if (m == "http") {
+        } else if (rawMode == "http") {
             val h = j.optJSONObject("http") ?: throw IllegalArgumentException("Нет блока \"http\".")
             val u = h.optString("url")
             if (!urlAllowed(u)) throw IllegalArgumentException("URL должен начинаться с https:// (http:// разрешён только для localhost и домашней сети).")
@@ -110,7 +129,7 @@ object VoiceEngine {
             sysLang = it.optString("language", "ru-RU"); sysVoice = it.optString("voice", "")
         }
         basePitch = j.optDouble("base_pitch", 1.0).toFloat().coerceIn(0.4f, 2.5f); variation = j.optDouble("variation", 0.15).toFloat().coerceIn(0f, 0.6f)
-        http = newHttp; mode = m; name = j.optString("name", "Мой голос").take(40)
+        http = newHttp; mode = m; name = j.optString("name", if (rawMode == "fish") "Fish Audio" else "Мой голос").take(40)
     }
 
     private fun urlAllowed(u: String): Boolean {
@@ -139,8 +158,8 @@ object VoiceEngine {
         val cls = classOf(ch) ?: return true
         val vowel = cls.length == 1
         tick++
-        if (!vowel && tick % 2 == 0) return true      // согласные — через одну, чтобы не «дребезжало»
-        val vol = (volumePercent / 100f).coerceIn(0f, 1f) * (if (vowel) 1f else 0.6f)
+        if (!vowel && tick % 2 == 0) return true      // согласные — через одну, чтобы звучало мягко
+        val vol = (volumePercent / 100f).coerceIn(0f, 1f) * (if (vowel) 0.9f else 0.45f)
         val code = ch.lowercaseChar().code
         val rate: Float
         val id: Int?
@@ -149,7 +168,7 @@ object VoiceEngine {
             rate = basePitch * (1f - variation + ((code * 7) % 11) / 10f * variation * 2f)
         } else {
             id = builtin[cls] ?: return false
-            rate = 0.86f + ((code * 7) % 9) * 0.05f
+            rate = VOCALOID_SCALE[(tick + code) % VOCALOID_SCALE.size]
         }
         pool.play(id, vol, vol, 1, 0, rate.coerceIn(0.5f, 2f))
         return true
@@ -158,20 +177,21 @@ object VoiceEngine {
     // ---------- системный TTS ----------
     fun applySystem(t: TextToSpeech) {
         try {
-            if (mode == "builtin") { t.setPitch(1.3f); t.setSpeechRate(1.05f); t.language = Locale("ru", "RU"); return }
+            if (mode == "builtin") { t.setPitch(1.42f); t.setSpeechRate(1.10f); t.language = Locale("ru", "RU"); return }
             t.setPitch(sysPitch); t.setSpeechRate(sysRate)
             t.language = Locale.forLanguageTag(sysLang)
             if (sysVoice.isNotBlank()) t.voices?.firstOrNull { it.name.equals(sysVoice, true) }?.let { t.voice = it }
         } catch (_: Exception) {}
     }
 
-    // ---------- внешний TTS (http) ----------
+    // ---------- внешний TTS (http / Fish Audio) ----------
     /** true — запрос взят в работу движком (при ошибке вызовется fallback). */
     fun speakHttp(text: String, fallback: () -> Unit): Boolean {
         val h = http ?: return false
         if (mode != "http") return false
         val c = ctx ?: return false
         cancelled = false
+        lastError = ""
         thread {
             try {
                 val esc = JSONObject.quote(text).let { it.substring(1, it.length - 1) }
@@ -184,7 +204,10 @@ object VoiceEngine {
                 cn.setRequestProperty("Content-Type", if (form) "application/x-www-form-urlencoded" else "application/json")
                 h.optJSONObject("headers")?.let { hd -> for (k in hd.keys()) cn.setRequestProperty(k, hd.getString(k)) }
                 if (cn.requestMethod != "GET" && body.isNotEmpty()) { cn.doOutput = true; cn.outputStream.use { it.write(body.toByteArray()) } }
-                if (cn.responseCode !in 200..299) throw RuntimeException("HTTP ${cn.responseCode}")
+                if (cn.responseCode !in 200..299) {
+                    val errTxt = cn.errorStream?.bufferedReader()?.readText().orEmpty().take(120)
+                    throw RuntimeException("HTTP ${cn.responseCode}: $errTxt")
+                }
                 var bytes = cn.inputStream.use { it.readBytes() }
                 if (bytes.size > 8_000_000) throw RuntimeException("слишком большой ответ")
                 if (h.optString("response") == "json_base64") {
@@ -194,13 +217,17 @@ object VoiceEngine {
                 }
                 if (cancelled) return@thread
                 val f = File(c.cacheDir, "voice_tts." + h.optString("format", "mp3")); f.writeBytes(bytes)
-                val mp = MediaPlayer()
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    setDataSource(f.absolutePath)
+                    prepare()
+                }
                 player = mp
-                mp.setDataSource(f.absolutePath); mp.prepare()
                 if (cancelled) { mp.release(); return@thread }
                 mp.setOnCompletionListener { it.release(); if (player === it) player = null }
                 mp.start()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastError = e.message.orEmpty().take(120)
                 if (!cancelled) fallback()
             } finally { conn = null }
         }
@@ -215,22 +242,54 @@ object VoiceEngine {
     }
 
     const val TEMPLATE = """{
- "format": "miku-voice", "version": 1, "name": "Мой голос",
- "mode": "system",
- "system": {"pitch": 1.4, "rate": 1.05, "language": "ru-RU", "voice": ""},
- "base_pitch": 1.0, "variation": 0.15,
- "samples": {"default": "<base64 короткого wav/ogg/mp3 — только для mode=samples>", "a": "...", "vowel": "...", "consonant": "..."},
- "http": {"url": "https://api.example.com/v1/tts", "method": "POST",
-          "headers": {"Authorization": "Bearer ВАШ_КЛЮЧ"},
-          "body": {"model": "tts", "voice": "ВАШ_ГОЛОС", "input": "{text}"},
-          "response": "audio", "format": "mp3"}
+ "format": "miku-voice",
+ "version": 1,
+ "name": "Fish Audio Miku",
+ "mode": "fish",
+ "api_key": "ВСТАВЬ_КЛЮЧ_FISH_AUDIO",
+ "voice_id": "ВСТАВЬ_ID_МОДЕЛИ_С_FISH_AUDIO",
+ "fish_model": "s1"
 }"""
 
-    const val AI_PROMPT = """Создай файл голоса для приложения Miku AI Помощник: один валидный JSON, без пояснений и markdown.
-Формат "miku-voice". Режим (mode) на выбор:
-1) "system" — системный синтезатор речи: {"system": {"pitch": 0.3..2.0, "rate": 0.3..2.5, "language": "ru-RU", "voice": "имя голоса или пусто"}}.
-2) "http" — внешний сервис озвучки по API: {"http": {"url": "https://...", "method": "POST", "headers": {"Authorization": "Bearer КЛЮЧ"}, "body": {"model": "...", "voice": "...", "input": "{text}"}, "response": "audio" | "json_base64", "json_path": "audio", "format": "mp3|wav|ogg"}}. В {text} приложение подставит реплику.
-3) "samples" — свои короткие звуки (base64 wav/ogg/mp3) по ключам: отдельная буква, "vowel", "consonant" или "default".
-Общее: "name", "base_pitch" (0.4..2.5), "variation" (0..0.6 — разброс высоты по буквам).
-Мой голос должен быть таким: <ОПИШИ ГОЛОС>. Подбери параметры под него."""
+    const val AI_PROMPT = """Сгенерируй ОДИН готовый валидный JSON-файл голоса формата "miku-voice" для Android-приложения Miku AI Помощник (без пояснений, без комментариев и без ```markdown```).
+
+Выбери подходящий режим под запрос пользователя:
+
+1) Если пользователь хочет Fish Audio (самый живой нейросетевой голос):
+{
+  "format": "miku-voice",
+  "version": 1,
+  "name": "Fish Audio Miku",
+  "mode": "fish",
+  "api_key": "СЮДА_КЛЮЧ_FISH_AUDIO",
+  "voice_id": "СЮДА_REFERENCE_ID_ГОЛОСА",
+  "fish_model": "s1"
+}
+
+2) Если нужен другой внешний TTS API (OpenAI TTS, ElevenLabs, локальный сервер):
+{
+  "format": "miku-voice",
+  "version": 1,
+  "name": "Название",
+  "mode": "http",
+  "http": {
+    "url": "https://api.example.com/v1/audio/speech",
+    "method": "POST",
+    "headers": {"Authorization": "Bearer КЛЮЧ"},
+    "body": {"model": "tts-1", "voice": "nova", "input": "{text}"},
+    "response": "audio",
+    "format": "mp3"
+  }
+}
+
+3) Если нужен офлайн системный голос Android (настрой высоту и скорость как у аниме/вокалоида):
+{
+  "format": "miku-voice",
+  "version": 1,
+  "name": "Вокалоид",
+  "mode": "system",
+  "system": {"pitch": 1.45, "rate": 1.12, "language": "ru-RU", "voice": ""}
+}
+
+Пожелания пользователя по голосу: <ОПИШИ ЖЕЛАЕМЫЙ ГОЛОС ИЛИ ВСТАВЬ КЛЮЧ/ID FISH AUDIO>."""
 }
