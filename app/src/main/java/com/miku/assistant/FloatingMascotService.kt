@@ -489,6 +489,17 @@ class FloatingMascotService : Service() {
         (if (step.elementId > 0) acc.getCoordsById(step.elementId) else null)
             ?: (if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else if (step.target.isNotBlank()) acc.findCoordsByText(step.target) else null)
 
+    private fun captureBitmapClean(acc: AssistantAccessibilityService?): android.graphics.Bitmap? {
+        if (acc == null) return null
+        val latch = CountDownLatch(1)
+        handler.post { mascotView.visibility = android.view.View.INVISIBLE; speechBubble?.visibility = android.view.View.INVISIBLE; panelView?.visibility = android.view.View.INVISIBLE; latch.countDown() }
+        latch.await()
+        Thread.sleep(80)
+        val b = ArtKit.shot(acc)
+        handler.post { mascotView.visibility = android.view.View.VISIBLE; speechBubble?.visibility = android.view.View.VISIBLE; panelView?.visibility = android.view.View.VISIBLE }
+        return b
+    }
+
     private fun captureCleanScreenBase64(acc: AssistantAccessibilityService?): String? {
         if (acc == null) return null
         val latch = CountDownLatch(1)
@@ -942,6 +953,12 @@ class FloatingMascotService : Service() {
                             "read_notifications" -> { showNotificationDigest(true); true }
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
+                            "trace" -> denormSetup(step.setupJson, dw, dh)?.let { tj ->
+                                val bmp = if (tj.optString("path").isBlank()) captureBitmapClean(acc) else null
+                                val n = if (acc == null) 0 else unblocked(60L, 200L) { ArtKit.trace(acc, tj, bmp) { cancelFlag.get() } }
+                                if (n < 0) showUndertaleSpeech("Сначала нужна настройка холста — paint_setup.")
+                                n > 0
+                            } ?: false
                             "game_setup" -> denormSetup(step.setupJson, dw, dh)?.let { GameControls.set(it); true } ?: false
                             else -> PhoneControl.execute(this, acc, step)
                         }
@@ -1198,6 +1215,8 @@ class FloatingMascotService : Service() {
                     if (x.has("x") && x.has("y") && x.optDouble("x") <= 1000 && x.optDouble("y") <= 1000) {
                         x.put("x", (x.getDouble("x") * dw / 1000).toInt().coerceIn(1, dw - 1)); x.put("y", (x.getDouble("y") * dh / 1000).toInt().coerceIn(1, dh - 1))
                         if (x.has("r")) x.put("r", (x.getDouble("r") * dw / 1000).toInt())
+                        for (k in listOf("x0", "x2")) if (x.has(k)) x.put(k, (x.getDouble(k) * dw / 1000).toInt().coerceIn(1, dw - 1))
+                        for (k in listOf("y0", "y2")) if (x.has(k)) x.put(k, (x.getDouble(k) * dh / 1000).toInt().coerceIn(1, dh - 1))
                     }
                     for (k in x.keys().asSequence().toList()) walk(x.get(k))
                 }

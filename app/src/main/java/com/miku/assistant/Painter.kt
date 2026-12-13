@@ -27,6 +27,7 @@ object Painter {
         val tools = HashMap<String, Point>(); j.optJSONObject("tools")?.let { t -> for (k in t.keys()) pt(t.optJSONObject(k))?.let { tools[k.lowercase()] = it } }
         val sizes = HashMap<String, Point>(); j.optJSONObject("sizes")?.let { t -> for (k in t.keys()) pt(t.optJSONObject(k))?.let { sizes[k.lowercase()] = it } }
         lastTool = ""; lastSize = ""; lastColor = null
+        ArtKit.readSetup(j)
         return Setup(canvas, pal, tools, sizes).also { setup = it }
     }
 
@@ -48,11 +49,16 @@ object Painter {
             if (cancelled()) break
             val L = layers.optJSONObject(i) ?: continue
             val tool = L.optString("tool", "pen").lowercase()
-            // инструмент / размер / цвет переключаем только когда они реально меняются
+            if (tool == "undo" || tool == "redo") { repeat(L.optInt("count", 1).coerceIn(1, 10)) { tap(acc, s?.tools?.get(tool)) }; done++; continue }
+            if (L.optBoolean("new_layer", false)) tap(acc, s?.tools?.get("layer_add"))
             if (s != null) {
-                if (tool != lastTool) { tap(acc, s.tools[tool] ?: if (tool == "brush") s.tools["pen"] else null); lastTool = tool }
-                L.optString("size").lowercase().takeIf { it.isNotBlank() && it != lastSize }?.let { tap(acc, s.sizes[it]); lastSize = it }
-                L.optString("color").takeIf { it.isNotBlank() }?.let { name -> colorOf(name)?.let { c -> if (c != lastColor) { tap(acc, nearest(s.palette, c)); lastColor = c } } }
+                if (tool != lastTool) { tap(acc, s.tools[tool] ?: if (tool == "fill" || tool == "eraser") null else (s.tools["brush"] ?: s.tools["pen"])); lastTool = tool }
+                val sz = L.optString("size").lowercase().ifBlank { if (tool == "eraser") "small" else "" }
+                sz.takeIf { it.isNotBlank() && it != lastSize }?.let { k -> s.sizes[k]?.let { tap(acc, it) }; lastSize = k }
+                if (L.has("size_px")) ArtKit.setSlider(acc, "size", L.optDouble("size_px").toFloat())
+                if (L.has("opacity")) ArtKit.setSlider(acc, "opacity", L.optDouble("opacity").toFloat())
+                L.optString("color").takeIf { it.isNotBlank() }?.let { name -> colorOf(name)?.let { c ->
+                    if (c != lastColor) { if (ArtKit.hasHsb()) ArtKit.setColor(acc, c) else tap(acc, nearest(s.palette, c)); lastColor = c } } }
             }
             if (tool == "fill") {
                 val fp = L.optJSONArray("fill_points")
@@ -66,7 +72,7 @@ object Painter {
                 L.optJSONArray("strokes")?.let { sa -> for (k in 0 until sa.length()) { val st = sa.optJSONArray(k) ?: continue
                     raw.add((0 until st.length()).mapNotNull { n -> st.optJSONArray(n)?.let { it.optInt(0) to it.optInt(1) } }) } }
                 val strokes = DrawCompiler.compile(cv, L.optJSONArray("shapes"), raw, true)
-                if (strokes.isNotEmpty()) acc.drawStrokes(strokes, cancelled)
+                if (strokes.isNotEmpty()) ArtKit.paintStrokes(acc, strokes, tool, cancelled)
             }
             done++
             Thread.sleep(160)
