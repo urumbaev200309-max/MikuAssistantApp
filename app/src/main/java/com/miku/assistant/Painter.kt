@@ -42,6 +42,7 @@ object Painter {
 
     /** @return число выполненных слоёв, -1 — нет настроенного холста. */
     fun run(acc: AssistantAccessibilityService, layers: JSONArray, fallback: DrawCompiler.Canvas? = null, cancelled: () -> Boolean): Int {
+        MikuCanvasHost.view?.let { return CanvasPainter.run(it, layers, cancelled) }
         val s = setup
         val cv = s?.canvas ?: fallback ?: return -1
         var done = 0

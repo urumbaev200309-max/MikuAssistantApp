@@ -243,12 +243,13 @@ object ArtKit {
 
     fun trace(acc: AssistantAccessibilityService, j: JSONObject, shotBmp: Bitmap?, cancelled: () -> Boolean): Int {
         val su = Painter.setup
-        val cv = su?.canvas ?: return -1
+        val host = MikuCanvasHost.view
+        val cv = if (host != null) DrawCompiler.Canvas(0, 0, host.width, host.height) else (su?.canvas ?: return -1)
         val path = j.optString("path")
-        val src = (if (path.isNotBlank()) BitmapFactory.decodeFile(path) else shotBmp) ?: return 0
+        val src = (if (path.isNotBlank()) BitmapFactory.decodeFile(path) else (if (host != null) MikuCanvasHost.ref else null) ?: shotBmp) ?: return 0
         val ref = j.optJSONArray("ref")
         val bx0: Int; val by0: Int; val bx1: Int; val by1: Int
-        if (path.isBlank() && ref != null && ref.length() == 4) {
+        if (path.isBlank() && host == null && ref != null && ref.length() == 4) {
             bx0 = (src.width * ref.optDouble(0) / 1000).toInt().coerceIn(0, src.width - 2); by0 = (src.height * ref.optDouble(1) / 1000).toInt().coerceIn(0, src.height - 2)
             bx1 = (src.width * ref.optDouble(2) / 1000).toInt().coerceIn(bx0 + 1, src.width); by1 = (src.height * ref.optDouble(3) / 1000).toInt().coerceIn(by0 + 1, src.height)
         } else { bx0 = 0; by0 = 0; bx1 = src.width; by1 = src.height }
@@ -289,7 +290,8 @@ object ArtKit {
         for (p in order(raw)) { val a = JSONArray(); for (q in p) a.put(JSONArray().put(nx(q.x)).put(ny(q.y))); strokes.put(a) }
         val layers = JSONArray()
         layers.put(JSONObject().put("tool", j.optString("tool", "pen")).put("color", j.optString("color", "#000000")).put("size", j.optString("size", "small")).put("strokes", strokes))
-        if (j.optBoolean("fill", false) && su.palette.isNotEmpty()) {
+        val pal = su?.palette ?: emptyList()
+        if (j.optBoolean("fill", false) && (pal.isNotEmpty() || host != null)) {
             val groups = HashMap<Int, ArrayList<JSONArray>>()
             val step = max(3, gw / 22)
             var y = step / 2
@@ -300,7 +302,7 @@ object ArtKit {
                     for (dy in -1..1) for (dx in -1..1) { val tx = x + dx; val ty = y + dy; if (tx in 0 until gw && ty in 0 until gh && edge[ty * gw + tx]) near = true }
                     val c = px[y * gw + x]
                     if (!near && !(Color.red(c) > 238 && Color.green(c) > 238 && Color.blue(c) > 238)) {
-                        val best = su.palette.minByOrNull { val a = it.first; val dr = Color.red(a) - Color.red(c); val dg = Color.green(a) - Color.green(c); val db = Color.blue(a) - Color.blue(c); dr * dr + dg * dg + db * db }!!.first
+                        val best = if (host != null) (c and 0xE0E0E0) else pal.minByOrNull { val a = it.first; val dr = Color.red(a) - Color.red(c); val dg = Color.green(a) - Color.green(c); val db = Color.blue(a) - Color.blue(c); dr * dr + dg * dg + db * db }!!.first
                         groups.getOrPut(best) { ArrayList() }.add(JSONArray().put(nx(x.toFloat())).put(ny(y.toFloat())))
                     }
                     x += step
