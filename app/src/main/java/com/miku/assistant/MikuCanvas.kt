@@ -69,7 +69,7 @@ class MikuCanvasView(ctx: Context) : View(ctx) {
 
     private fun snap() {
         val l = layers[cur]
-        undo.add(cur to l.bmp.copy(Bitmap.Config.ARGB_8888, false)); if (undo.size > 16) undo.removeAt(0)
+        undo.add(cur to l.bmp.copy(Bitmap.Config.ARGB_8888, false)); if (undo.size > 6) undo.removeAt(0)
         redo.clear()
     }
 
@@ -161,35 +161,99 @@ class MikuCanvasView(ctx: Context) : View(ctx) {
 
     fun fill(px: Int, py: Int, tol: Int = 48) {
         if (px !in 0 until width || py !in 0 until height) return
-        val lat = CountDownLatch(1)
-        ui.post {
-            val w = width; val h = height
-            val f = flat(); val src = IntArray(w * h); f.getPixels(src, 0, w, 0, 0, w, h); f.recycle()
-            val t = src[py * w + px]
-            fun close(c: Int) = Math.abs(Color.red(c) - Color.red(t)) + Math.abs(Color.green(c) - Color.green(t)) + Math.abs(Color.blue(c) - Color.blue(t)) <= tol
-            val mask = BooleanArray(w * h)
-            val st = ArrayList<Int>(); st.add(py * w + px)
-            while (st.isNotEmpty()) {
-                val i = st.removeAt(st.size - 1)
-                if (mask[i] || !close(src[i])) continue
-                val y = i / w; var x0 = i % w; var x1 = x0
-                while (x0 > 0 && !mask[y * w + x0 - 1] && close(src[y * w + x0 - 1])) x0--
-                while (x1 < w - 1 && !mask[y * w + x1 + 1] && close(src[y * w + x1 + 1])) x1++
-                for (x in x0..x1) { mask[y * w + x] = true; if (y > 0 && !mask[(y - 1) * w + x]) st.add((y - 1) * w + x); if (y < h - 1 && !mask[(y + 1) * w + x]) st.add((y + 1) * w + x) }
-            }
-            snap()
-            val l = layers[cur]
-            val px2 = IntArray(w * h); l.bmp.getPixels(px2, 0, w, 0, 0, w, h)
-            val col = if (eraser) 0 else Color.argb((opacity * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
-            for (y in 0 until h) for (x in 0 until w) {
-                var hit = mask[y * w + x]
-                if (!hit) { for (d in intArrayOf(-1, 1)) { if (x + d in 0 until w && mask[y * w + x + d]) hit = true; if (y + d in 0 until h && mask[(y + d) * w + x]) hit = true } }
-                if (hit) px2[y * w + x] = col
-            }
-            l.bmp.setPixels(px2, 0, w, 0, 0, w, h)
-            invalidate(); lat.countDown()
+        val w = width; val h = height
+        val f = flat(); val src = IntArray(w * h); f.getPixels(src, 0, w, 0, 0, w, h); f.recycle()
+        val t = src[py * w + px]
+        fun close(c: Int) = Math.abs(Color.red(c) - Color.red(t)) + Math.abs(Color.green(c) - Color.green(t)) + Math.abs(Color.blue(c) - Color.blue(t)) <= tol
+        val mask = BooleanArray(w * h)
+        val st = ArrayList<Int>(); st.add(py * w + px)
+        while (st.isNotEmpty()) {
+            val i = st.removeAt(st.size - 1)
+            if (mask[i] || !close(src[i])) continue
+            val y = i / w; var x0 = i % w; var x1 = x0
+            while (x0 > 0 && !mask[y * w + x0 - 1] && close(src[y * w + x0 - 1])) x0--
+            while (x1 < w - 1 && !mask[y * w + x1 + 1] && close(src[y * w + x1 + 1])) x1++
+            for (x in x0..x1) { mask[y * w + x] = true; if (y > 0 && !mask[(y - 1) * w + x]) st.add((y - 1) * w + x); if (y < h - 1 && !mask[(y + 1) * w + x]) st.add((y + 1) * w + x) }
         }
+        val l = layers[cur]
+        val px2 = IntArray(w * h); l.bmp.getPixels(px2, 0, w, 0, 0, w, h)
+        val col = if (eraser) 0 else Color.argb((opacity * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        for (y in 0 until h) for (x in 0 until w) {
+            var hit = mask[y * w + x]
+            if (!hit) { if (x > 0 && mask[y * w + x - 1]) hit = true else if (x < w - 1 && mask[y * w + x + 1]) hit = true else if (y > 0 && mask[(y - 1) * w + x]) hit = true else if (y < h - 1 && mask[(y + 1) * w + x]) hit = true }
+            if (hit) px2[y * w + x] = col
+        }
+        val lat = CountDownLatch(1)
+        ui.post { snap(); l.bmp.setPixels(px2, 0, w, 0, 0, w, h); invalidate(); lat.countDown() }
         lat.await()
+    }
+
+    fun paintReference(src: Bitmap, colors: Int, detail: Int, cancelled: () -> Boolean): Int {
+        if (width == 0) return 0
+        val W = (140 + detail * 60).coerceAtMost(src.width).coerceAtLeast(40)
+        val H = (src.height.toDouble() / src.width * W).toInt().coerceAtLeast(8)
+        val px = IntArray(W * H)
+        Bitmap.createScaledBitmap(src, W, H, true).getPixels(px, 0, W, 0, 0, W, H)
+        val K = (if (colors > 0) colors else 6 + detail * 2).coerceIn(4, 18)
+        val cr = FloatArray(K); val cg = FloatArray(K); val cb = FloatArray(K)
+        fun d2(c: Int, k: Int): Float { val r = Color.red(c) - cr[k]; val g = Color.green(c) - cg[k]; val b = Color.blue(c) - cb[k]; return r * r + g * g + b * b }
+        val stride = maxOf(1, W * H / 6000)
+        val first = px[W * H / 2]; cr[0] = Color.red(first).toFloat(); cg[0] = Color.green(first).toFloat(); cb[0] = Color.blue(first).toFloat()
+        for (k in 1 until K) {
+            var best = -1f; var bi = 0
+            var i = 0
+            while (i < W * H) { var m = Float.MAX_VALUE; for (j in 0 until k) m = minOf(m, d2(px[i], j)); if (m > best) { best = m; bi = i }; i += stride }
+            cr[k] = Color.red(px[bi]).toFloat(); cg[k] = Color.green(px[bi]).toFloat(); cb[k] = Color.blue(px[bi]).toFloat()
+        }
+        val lab = IntArray(W * H)
+        fun assign(step: Int) {
+            var i = 0
+            while (i < W * H) { var bk = 0; var bd = Float.MAX_VALUE; for (k in 0 until K) { val d = d2(px[i], k); if (d < bd) { bd = d; bk = k } }; lab[i] = bk; i += step }
+        }
+        repeat(6) {
+            assign(3)
+            val sr = FloatArray(K); val sg = FloatArray(K); val sb = FloatArray(K); val n = IntArray(K)
+            var i = 0
+            while (i < W * H) { val k = lab[i]; sr[k] += Color.red(px[i]); sg[k] += Color.green(px[i]); sb[k] += Color.blue(px[i]); n[k]++; i += 3 }
+            for (k in 0 until K) if (n[k] > 0) { cr[k] = sr[k] / n[k]; cg[k] = sg[k] / n[k]; cb[k] = sb[k] / n[k] }
+        }
+        assign(1)
+        if (detail <= 2) {
+            val l2 = lab.copyOf()
+            for (y in 1 until H - 1) for (x in 1 until W - 1) {
+                val cnt = IntArray(K)
+                for (dy in -1..1) for (dx in -1..1) cnt[lab[(y + dy) * W + x + dx]]++
+                var bk = lab[y * W + x]; for (k in 0 until K) if (cnt[k] > cnt[bk]) bk = k
+                l2[y * W + x] = bk
+            }
+            System.arraycopy(l2, 0, lab, 0, lab.size)
+        }
+        val used = (0 until K).filter { k -> lab.any { it == k } }.sortedByDescending { 0.299f * cr[it] + 0.587f * cg[it] + 0.114f * cb[it] }
+        val sc = minOf(width.toFloat() / W, height.toFloat() / H)
+        val dw = W * sc; val dh = H * sc
+        val dst = android.graphics.RectF((width - dw) / 2f, (height - dh) / 2f, (width + dw) / 2f, (height + dh) / 2f)
+        val cm = android.graphics.ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 10f, -1100f))
+        val pt = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = android.graphics.ColorMatrixColorFilter(cm) }
+        val setup = CountDownLatch(1)
+        ui.post { newLayer(); snap(); setup.countDown() }
+        setup.await()
+        var done = 0
+        for (k in used) {
+            if (cancelled()) break
+            val bm = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+            val col = Color.rgb(cr[k].toInt(), cg[k].toInt(), cb[k].toInt())
+            bm.setPixels(IntArray(W * H) { if (lab[it] == k) col else 0 }, 0, W, 0, 0, W, H)
+            val lat = CountDownLatch(1)
+            val base = done == 0
+            ui.post {
+                val c = layers[cur].cv
+                if (base) { val bp = Paint().apply { color = col }; c.drawRect(dst, bp) }
+                c.drawBitmap(bm, null, dst, pt); invalidate(); lat.countDown()
+            }
+            lat.await(); bm.recycle(); done++
+            Thread.sleep(200)
+        }
+        return done
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -230,7 +294,7 @@ object CanvasPainter {
             v.opacity = L.optDouble("opacity", if (tool == "watercolor") 0.55 else 1.0).toFloat().coerceIn(0.05f, 1f)
             L.optString("color").takeIf { it.isNotBlank() }?.let { n -> Painter.colorOf(n)?.let { v.color = it } }
             if (tool == "fill") {
-                L.optJSONArray("fill_points")?.let { fp -> for (k in 0 until minOf(fp.length(), 60)) { if (cancelled()) break; val q = fp.optJSONArray(k) ?: continue; v.fill((q.optDouble(0) * w / 1000).toInt(), (q.optDouble(1) * h / 1000).toInt()) } }
+                L.optJSONArray("fill_points")?.let { fp -> for (k in 0 until minOf(fp.length(), 15)) { if (cancelled()) break; val q = fp.optJSONArray(k) ?: continue; v.fill((q.optDouble(0) * w / 1000).toInt(), (q.optDouble(1) * h / 1000).toInt()) } }
             } else {
                 val raw = ArrayList<List<Pair<Int, Int>>>()
                 L.optJSONArray("strokes")?.let { sa -> for (k in 0 until sa.length()) { val st = sa.optJSONArray(k) ?: continue

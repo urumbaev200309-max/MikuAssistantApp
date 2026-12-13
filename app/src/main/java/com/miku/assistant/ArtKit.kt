@@ -247,6 +247,7 @@ object ArtKit {
         val cv = if (host != null) DrawCompiler.Canvas(0, 0, host.width, host.height) else (su?.canvas ?: return -1)
         val path = j.optString("path")
         val src = (if (path.isNotBlank()) BitmapFactory.decodeFile(path) else (if (host != null) MikuCanvasHost.ref else null) ?: shotBmp) ?: return 0
+        if (host != null) return host.paintReference(src, j.optInt("colors", 0), j.optInt("detail", 3).coerceIn(1, 5), cancelled)
         val ref = j.optJSONArray("ref")
         val bx0: Int; val by0: Int; val bx1: Int; val by1: Int
         if (path.isBlank() && host == null && ref != null && ref.length() == 4) {

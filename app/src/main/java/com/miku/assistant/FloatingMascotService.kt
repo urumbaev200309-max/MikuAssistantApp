@@ -954,6 +954,13 @@ class FloatingMascotService : Service() {
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
                             "canvas_open" -> { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(900); true }
+                            "gen_art" -> {
+                                if (MikuCanvasHost.view == null) { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(1300) }
+                                val v = MikuCanvasHost.view
+                                val bmp = if (v == null || prefs.provider != "gemini") null else ImageGen.generate(prefs.apiKey.trim(), step.text.ifBlank { step.target })
+                                if (bmp == null) { showUndertaleSpeech(if (prefs.provider != "gemini") "Для генерации нужен ключ Gemini." else "Картинка не получилась: ${ImageGen.lastError}"); false }
+                                else { MikuCanvasHost.ref = bmp; v!!.paintReference(bmp, if (step.amount in 4..18) step.amount else 14, 4) { cancelFlag.get() } > 0 }
+                            }
                             "trace" -> denormSetup(step.setupJson, dw, dh)?.let { tj ->
                                 val bmp = if (tj.optString("path").isBlank()) captureBitmapClean(acc) else null
                                 val n = if (acc == null) 0 else unblocked(60L, 200L) { ArtKit.trace(acc, tj, bmp) { cancelFlag.get() } }
