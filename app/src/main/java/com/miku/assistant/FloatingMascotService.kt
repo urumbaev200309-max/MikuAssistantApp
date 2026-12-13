@@ -489,6 +489,17 @@ class FloatingMascotService : Service() {
         (if (step.elementId > 0) acc.getCoordsById(step.elementId) else null)
             ?: (if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else if (step.target.isNotBlank()) acc.findCoordsByText(step.target) else null)
 
+    @Volatile private var autoArtAt = 0L
+
+    private fun runGenArt(prompt: String, colors: Int): Boolean {
+        if (MikuCanvasHost.view == null) { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(1300) }
+        val v = MikuCanvasHost.view
+        val bmp = if (v == null || prefs.provider != "gemini") null else ImageGen.generate(prefs.apiKey.trim(), prompt)
+        if (bmp == null) { showUndertaleSpeech(if (prefs.provider != "gemini") "Для генерации нужен ключ Gemini." else "Картинка не получилась: ${ImageGen.lastError}"); return false }
+        MikuCanvasHost.ref = bmp
+        return v!!.paintReference(bmp, if (colors in 4..18) colors else 14, 4) { cancelFlag.get() } > 0
+    }
+
     private fun captureBitmapClean(acc: AssistantAccessibilityService?): android.graphics.Bitmap? {
         if (acc == null) return null
         val latch = CountDownLatch(1)
@@ -954,13 +965,7 @@ class FloatingMascotService : Service() {
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
                             "canvas_open" -> { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(900); true }
-                            "gen_art" -> {
-                                if (MikuCanvasHost.view == null) { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(1300) }
-                                val v = MikuCanvasHost.view
-                                val bmp = if (v == null || prefs.provider != "gemini") null else ImageGen.generate(prefs.apiKey.trim(), step.text.ifBlank { step.target })
-                                if (bmp == null) { showUndertaleSpeech(if (prefs.provider != "gemini") "Для генерации нужен ключ Gemini." else "Картинка не получилась: ${ImageGen.lastError}"); false }
-                                else { MikuCanvasHost.ref = bmp; v!!.paintReference(bmp, if (step.amount in 4..18) step.amount else 14, 4) { cancelFlag.get() } > 0 }
-                            }
+                            "gen_art" -> runGenArt(step.text.ifBlank { step.target }, step.amount)
                             "trace" -> denormSetup(step.setupJson, dw, dh)?.let { tj ->
                                 val bmp = if (tj.optString("path").isBlank()) captureBitmapClean(acc) else null
                                 val n = if (acc == null) 0 else unblocked(60L, 200L) { ArtKit.trace(acc, tj, bmp) { cancelFlag.get() } }
@@ -980,6 +985,26 @@ class FloatingMascotService : Service() {
 
                     if (acc == null) {
                         showUndertaleSpeech("Включи Спец. возможности в настройках, чтобы я могла нажимать!")
+                        break
+                    }
+                    val hostV = MikuCanvasHost.view
+                    if (hostV != null && step.action == "draw") {
+                        val layer = org.json.JSONObject().put("tool", "pen")
+                        if (step.shapesJson.isNotBlank()) layer.put("shapes", org.json.JSONArray(step.shapesJson))
+                        val sa = org.json.JSONArray()
+                        for (st in step.strokes) { val pa = org.json.JSONArray(); for (p in st) pa.put(org.json.JSONArray().put(if (step.normalized) p.first else p.first * 1000 / sw).put(if (step.normalized) p.second else p.second * 1000 / resources.displayMetrics.heightPixels)); sa.put(pa) }
+                        layer.put("strokes", sa)
+                        val okc = CanvasPainter.run(hostV, org.json.JSONArray().put(layer)) { cancelFlag.get() } > 0
+                        stepHistory.add("draw(canvas) -> executed=$okc"); Thread.sleep(300)
+                        continue
+                    }
+                    if (step.action in setOf("draw", "paint") && prefs.provider == "gemini" && System.currentTimeMillis() - autoArtAt > 180000L &&
+                        Regex("(?i)(нарису|рису|нарисов|аниме|портрет|персонаж|девочк|девушк|мальчик|парня|кот|собак|draw)").containsMatchIn(goal) &&
+                        !Regex("(?i)(круг|овал|квадрат|треугольн|линию|линии|звезд|сердц|спираль|волн|circle|square|line)").containsMatchIn(goal)) {
+                        autoArtAt = System.currentTimeMillis()
+                        showUndertaleSpeech("Сначала сгенерирую нормальный арт, потом перерисую его!")
+                        val okg = runGenArt(goal, 14)
+                        stepHistory.add("gen_art(auto) -> executed=$okg")
                         break
                     }
                     // Защита: не нажимать на собственное приложение

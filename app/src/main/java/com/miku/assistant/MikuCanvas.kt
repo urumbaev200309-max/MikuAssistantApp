@@ -24,6 +24,7 @@ import kotlin.math.sqrt
 object MikuCanvasHost {
     @Volatile var view: MikuCanvasView? = null
     @Volatile var ref: Bitmap? = null
+    fun state(): String = if (view == null) "" else "ОТКРЫТ ХОЛСТ МИКУ — рисуй прямо в нём: paint, trace, gen_art. НЕ используй click/swipe и не отказывайся нажимать на своё приложение. Референс: " + (if (ref != null) "ЗАГРУЖЕН — вызови trace(setup={\"detail\":4,\"colors\":12})." else "не загружен.")
 }
 
 class MikuCanvasView(ctx: Context) : View(ctx) {
@@ -214,7 +215,7 @@ class MikuCanvasView(ctx: Context) : View(ctx) {
             assign(3)
             val sr = FloatArray(K); val sg = FloatArray(K); val sb = FloatArray(K); val n = IntArray(K)
             var i = 0
-            while (i < W * H) { val k = lab[i]; sr[k] += Color.red(px[i]).toFloat(); sg[k] += Color.green(px[i]).toFloat(); sb[k] += Color.blue(px[i]).toFloat(); n[k]++; i += 3 }
+            while (i < W * H) { val k = lab[i]; sr[k] += Color.red(px[i]); sg[k] += Color.green(px[i]); sb[k] += Color.blue(px[i]); n[k]++; i += 3 }
             for (k in 0 until K) if (n[k] > 0) { cr[k] = sr[k] / n[k]; cg[k] = sg[k] / n[k]; cb[k] = sb[k] / n[k] }
         }
         assign(1)
