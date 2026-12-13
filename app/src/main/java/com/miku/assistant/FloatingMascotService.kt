@@ -607,7 +607,8 @@ class FloatingMascotService : Service() {
         miku.react("hop") { updateAnim() }
     }
 
-    private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null) {
+    private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null, emotion: String = "") {
+        val displayText = UndertaleSpeaker.stripTags(fullText).ifBlank { fullText }
         stopTypingFlag.set(false)
         handler.post {
             if (speechBubble == null) {
@@ -622,7 +623,7 @@ class FloatingMascotService : Service() {
                 val below = mascotParams.y < m.heightPixels * 0.45
                 box.setTail(!below, ((mc - x0).toFloat() / w).coerceIn(0.1f, 0.9f))
                 // высота реплики целиком — чтобы пузырь над Мику не наползал на неё, пока печатается
-                box.textView.text = fullText
+                box.textView.text = displayText
                 box.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(m.heightPixels, android.view.View.MeasureSpec.AT_MOST))
                 val fullH = box.measuredHeight
                 box.textView.text = ""
@@ -647,8 +648,8 @@ class FloatingMascotService : Service() {
                 box.post { box.playIn() }
             }
             speechTextView?.text = ""
-            if (prefs.ttsEnabled) speaker.speak(fullText)
-            reactToText(fullText)
+            if (prefs.ttsEnabled) speaker.speak(fullText, emotion)
+            reactToText(displayText)
             speaking = true
             (speechBubble as? SpeechBubbleView)?.setSpeaking(true)
             updateAnim()
@@ -656,7 +657,7 @@ class FloatingMascotService : Service() {
             thread {
                 val sb = StringBuilder()
                 val speed = prefs.typeSpeedMs.toLong().coerceAtLeast(8L)
-                for (ch in fullText) {
+                for (ch in displayText) {
                     if (stopTypingFlag.get()) break
                     sb.append(ch)
                     val snap = sb.toString()
@@ -930,8 +931,8 @@ class FloatingMascotService : Service() {
                     if (step.emotion.isNotBlank()) playEmotion(step.emotion)
 
                     if (step.reply.isNotBlank() && step.action != "engine") {
-                        showUndertaleSpeech(step.reply)
-                        prefs.appendHistory("Мику", step.reply)
+                        showUndertaleSpeech(step.reply, emotion = step.emotion)
+                        prefs.appendHistory("Мику", UndertaleSpeaker.stripTags(step.reply).ifBlank { step.reply })
                     }
 
                     if (prefs.workMode != "agent" || step.action == "done" || step.action == "ask") {

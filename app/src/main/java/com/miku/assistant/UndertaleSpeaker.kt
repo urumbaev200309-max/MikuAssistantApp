@@ -32,7 +32,7 @@ class UndertaleSpeaker(context: Context) {
     fun demo() {
         val txt = "Привет! Я Мику, рада тебя слышать!"
         if (VoiceEngine.mode == "http" || VoiceEngine.mode == "system") {
-            speak(txt)
+            speak(txt, "happy")
         } else {
             thread { for (ch in txt) { if (!ch.isWhitespace()) playChar(ch, 85); Thread.sleep(62) } }
         }
@@ -77,16 +77,37 @@ class UndertaleSpeaker(context: Context) {
         }
     }
 
-    fun speak(text: String) {
+    companion object {
+        private val EMOTION_TAG_RE = Regex("\\[[a-zA-Zа-яА-ЯёЁ _-]{2,26}\\]\\s*")
+        fun stripTags(text: String): String = EMOTION_TAG_RE.replace(text, "").trim()
+        fun emotionTag(emotion: String): String = when (emotion.lowercase().trim()) {
+            "happy" -> "[happy] "
+            "love" -> "[soft] "
+            "laugh" -> "[laughing] "
+            "surprised" -> "[surprised] "
+            "sad" -> "[sad] "
+            "shy" -> "[embarrassed] "
+            "wink" -> "[playful] "
+            "angry" -> "[angry] "
+            "think" -> "[calm] "
+            else -> ""
+        }
+    }
+
+    fun speak(text: String, emotion: String = "") {
         if (text.isBlank()) return
-        if (VoiceEngine.speakHttp(text) { speakSystem(text) }) return
-        speakSystem(text)
+        val clean = stripTags(text)
+        val trimmed = text.trimStart()
+        val ttsText = if (trimmed.startsWith("[") || trimmed.startsWith("(")) text else emotionTag(emotion) + text
+        if (VoiceEngine.speakHttp(ttsText) { speakSystem(clean) }) return
+        speakSystem(clean)
     }
 
     private fun speakSystem(text: String) {
-        if (ttsReady) {
+        val clean = stripTags(text)
+        if (ttsReady && clean.isNotBlank()) {
             tts?.let { VoiceEngine.applySystem(it) }
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "miku_tts")
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "miku_tts")
         }
     }
 

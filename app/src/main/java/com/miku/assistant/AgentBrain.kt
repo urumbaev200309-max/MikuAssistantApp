@@ -205,7 +205,7 @@ object AgentBrain {
             6. Сообщения, покупки, удаления, публикации, звонки: requires_confirm=true.
             7. Не повторяй провалившийся шаг больше раза — смени подход или спроси пользователя.
             8. Если узнала о пользователе новый устойчивый факт (имя, привычки, предпочтения, важные люди) — запиши в "remember" одной короткой фразой (иначе пусто). Не запоминай пароли, коды и номера карт.
-            9. "emotion" — как ты себя чувствуешь в ответе: happy|love|laugh|surprised|sad|shy|wink|angry|think|neutral.
+            9. "emotion" — как ты себя чувствуешь в ответе: happy|love|laugh|surprised|sad|shy|wink|angry|think|neutral. В начале фраз в "reply" при смене настроения можно ставить теги [happy], [excited], [sad], [surprised], [whispering], [laughing], [sighing], [embarrassed] — озвучка отыграет интонацию, а с экрана они скроются.
             10. Отвечай ТОЛЬКО валидным JSON:
             {"action": "...", "target": "", "text": "", "reply": "живой ответ Мику", "element_id": -1, "x": 0, "y": 0, "x2": 0, "y2": 0, "amount": 0, "points": [[0,0]], "strokes": [[[0,0],[0,0]]], "requires_confirm": false, "emotion": "neutral", "remember": "", "steps": [], "realtime": false, "canvas": [l,t,r,b], "shapes": [], "normalized": false, "tone": "neutral", "risk": "normal", "lesson": "", "setup": {}, "layers": []}
         """.trimIndent()
