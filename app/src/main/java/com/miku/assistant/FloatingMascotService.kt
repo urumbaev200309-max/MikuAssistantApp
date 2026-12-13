@@ -662,7 +662,7 @@ class FloatingMascotService : Service() {
                     val snap = sb.toString()
                     handler.post { speechTextView?.text = snap + " ▍" }
                     if (!ch.isWhitespace() && prefs.beepEnabled) {
-                        speaker.playBlip(prefs.beepVolume)
+                        speaker.playChar(ch, prefs.beepVolume)
                     }
                     Thread.sleep(speed)
                 }

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.ImageView
@@ -51,6 +53,31 @@ class MainActivity : AppCompatActivity() {
             if (err == null) modulesRebuild?.invoke()
         } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
     }
+    private val pickVoice = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val txt = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val err = VoiceEngine.install(this, txt)
+            if (err == null) { Toast.makeText(this, "Голос «${VoiceEngine.name}» загружен! Нажми «Проверить голос».", Toast.LENGTH_LONG).show(); refreshers.forEach { it() } }
+            else AlertDialog.Builder(this).setTitle("Не удалось загрузить голос").setMessage(err).setPositiveButton("Ок", null).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
+    private val pickVoiceAudio = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            val err = VoiceEngine.installFromAudio(this, bytes, "Мой звук")
+            if (err == null) { Toast.makeText(this, "Готово: этот звук теперь голос Мику. Нажми «Проверить голос».", Toast.LENGTH_LONG).show(); refreshers.forEach { it() } }
+            else AlertDialog.Builder(this).setTitle("Не удалось").setMessage(err).setPositiveButton("Ок", null).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
+    private val saveVoiceTemplate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) try {
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(VoiceEngine.TEMPLATE) }
+            Toast.makeText(this, "Шаблон голоса сохранён", Toast.LENGTH_LONG).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Не удалось сохранить", Toast.LENGTH_LONG).show() }
+    }
+    private var demoSpeaker: UndertaleSpeaker? = null
+    override fun onDestroy() { super.onDestroy(); demoSpeaker?.shutdown() }
+
     private val saveTemplate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
             val txt = assets.open("sample_model.json").bufferedReader().use { it.readText() }
@@ -74,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val pm = PrefsManager(this)
         ModelPack.load(this)
+        VoiceEngine.init(this)
 
         // Мику ушла (best-effort: метка хранится в данных приложения и может восстановиться из резервной копии)
         if (Relationship.hasLeft(this)) {
@@ -434,6 +462,28 @@ class MainActivity : AppCompatActivity() {
             ModelPack.reset(this); recreate()
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
         })
+
+        // Голос
+        root.addView(header("🎙 Голос Мику"))
+        val voiceStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
+        refreshers.add { voiceStatus.text = when (VoiceEngine.mode) {
+            "builtin" -> "Сейчас: встроенный голос Мику (чирпы по буквам + высокий системный голос)"
+            "samples" -> "Сейчас: «${VoiceEngine.name}» — свои звуки"
+            "http" -> "Сейчас: «${VoiceEngine.name}» — внешний TTS (текст ответов уходит на указанный в файле адрес)"
+            else -> "Сейчас: «${VoiceEngine.name}» — системный TTS со своими настройками" } }
+        root.addView(voiceStatus)
+        root.addView(neonBtn("▶ Проверить голос", pink) {
+            if (demoSpeaker == null) demoSpeaker = UndertaleSpeaker(this)
+            Handler(Looper.getMainLooper()).postDelayed({ demoSpeaker?.demo() }, 700)
+        })
+        root.addView(neonBtn("📥 Загрузить голос (.json)", teal) { pickVoice.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("🎵 Свой звук (wav/mp3/ogg) как голос", teal) { pickVoiceAudio.launch(arrayOf("audio/*")) })
+        root.addView(neonBtn("📋 Промпт для ИИ: создать файл голоса", teal) {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-voice-prompt", VoiceEngine.AI_PROMPT))
+            Toast.makeText(this, "Промпт скопирован. Вставь его в чат с ИИ, опиши голос и сохрани ответ как .json", Toast.LENGTH_LONG).show()
+        })
+        root.addView(neonBtn("💾 Сохранить шаблон голоса", teal) { saveVoiceTemplate.launch("my_miku_voice.json") })
+        root.addView(neonBtn("♻ Вернуть голос Мику", Color.GRAY) { VoiceEngine.reset(this); refreshers.forEach { it() }; Toast.makeText(this, "Встроенный голос вернулся", Toast.LENGTH_SHORT).show() })
 
         // 4. Permissions & Launch
         root.addView(header("4. Разрешения и запуск"))

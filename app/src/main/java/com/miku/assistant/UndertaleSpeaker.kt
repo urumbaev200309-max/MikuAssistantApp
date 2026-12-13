@@ -14,12 +14,25 @@ class UndertaleSpeaker(context: Context) {
     private var ttsReady = false
 
     init {
+        VoiceEngine.init(context)
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("ru", "RU")
                 ttsReady = true
             }
         }
+    }
+
+    /** Звук одной буквы при печати: голос Мику / свой голос; если не подходит — обычный писк. */
+    fun playChar(ch: Char, volumePercent: Int) {
+        if (!VoiceEngine.playChar(ch, volumePercent)) playBlip(volumePercent)
+    }
+
+    /** Короткая проверка голоса из настроек. */
+    fun demo() {
+        val txt = "Привет! Я Мику, рада тебя слышать!"
+        speak(txt)
+        thread { for (ch in txt) { if (!ch.isWhitespace()) playChar(ch, 80); Thread.sleep(55) } }
     }
 
     fun playBlip(volumePercent: Int) {
@@ -62,12 +75,20 @@ class UndertaleSpeaker(context: Context) {
     }
 
     fun speak(text: String) {
-        if (ttsReady && text.isNotBlank()) {
+        if (text.isBlank()) return
+        if (VoiceEngine.speakHttp(text) { speakSystem(text) }) return
+        speakSystem(text)
+    }
+
+    private fun speakSystem(text: String) {
+        if (ttsReady) {
+            tts?.let { VoiceEngine.applySystem(it) }
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "miku_tts")
         }
     }
 
     fun stopSpeaking() {
+        VoiceEngine.stop()
         tts?.stop()
     }
 
