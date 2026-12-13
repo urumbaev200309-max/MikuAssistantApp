@@ -25,7 +25,7 @@ object ImageGen {
                     setRequestProperty("Content-Type", "application/json"); setRequestProperty("x-goog-api-key", key)
                 }
                 OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
-                val text = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream).bufferedReader().readText()
+                val text = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
                 if (conn.responseCode !in 200..299) { lastError = "$m: HTTP ${conn.responseCode} ${text.take(110)}"; continue }
                 val parts = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
                 for (i in 0 until parts.length()) {
