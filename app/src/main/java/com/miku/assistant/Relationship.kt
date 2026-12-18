@@ -127,34 +127,131 @@ object Relationship {
     }
 }
 
-/** Уроки на ошибках: что не сработало и как сработало в итоге. */
 object Lessons {
+    private var used: List<String> = emptyList()
+
     private fun sp(c: Context) = c.getSharedPreferences("miku_lessons", Context.MODE_PRIVATE)
-    private fun all(c: Context): JSONArray = try { JSONArray(sp(c).getString("l", "[]")) } catch (_: Exception) { JSONArray() }
 
-    fun add(c: Context, app: String, text: String) {
-        val t = text.trim().take(220); if (t.length < 8) return
-        val arr = all(c)
-        val key = t.lowercase().filter { it.isLetterOrDigit() }.take(60)
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("app") == app && o.optString("k") == key) { o.put("n", o.optInt("n", 1) + 1); o.put("t", System.currentTimeMillis()); sp(c).edit().putString("l", arr.toString()).apply(); return }
+    private fun load(c: Context): MutableList<JSONObject> {
+        val a = try { JSONArray(sp(c).getString("l", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.toMutableList()
+    }
+
+    private fun save(c: Context, l: List<JSONObject>) { sp(c).edit().putString("l", JSONArray(l).toString()).apply() }
+
+    private fun kindOf(o: JSONObject) = o.optString("kind").ifBlank { "fail" }
+
+    private fun icon(o: JSONObject) = when (kindOf(o)) { "user" -> "🎓"; "ok" -> "✅"; else -> "⚠" }
+
+    private fun words(s: String): Set<String> =
+        s.lowercase().split(Regex("[^a-zа-яё0-9]+")).filter { it.length > 2 }.map { it.take(5) }.toSet()
+
+    private fun sim(a: Set<String>, b: Set<String>): Double =
+        if (a.isEmpty() || b.isEmpty()) 0.0 else a.intersect(b).size.toDouble() / a.union(b).size
+
+    private fun score(o: JSONObject, now: Long): Double {
+        val base = o.optInt("n", 1) + o.optInt("u") * 2.0 - o.optInt("b") * 3.0
+        if (kindOf(o) == "user") return base + 8
+        val days = (now - o.optLong("t")) / 86_400_000.0
+        return base * Math.pow(0.5, days / 45.0)
+    }
+
+    private fun id(o: JSONObject) = o.optString("app") + "|" + o.optString("text").take(50)
+
+    private fun trim(l: MutableList<JSONObject>) {
+        val now = System.currentTimeMillis()
+        l.removeAll { kindOf(it) != "user" && it.optInt("b") >= 3 && it.optInt("b") > it.optInt("u") * 2 }
+        if (l.size > 150) {
+            val keep = l.sortedByDescending { score(it, now) }.take(150).toSet()
+            l.retainAll(keep)
         }
-        arr.put(JSONObject().put("app", app).put("text", t).put("k", key).put("n", 1).put("t", System.currentTimeMillis()))
-        val list = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedByDescending { it.optInt("n", 1) * 1_000_000_000_000L + it.optLong("t") }.take(80)
-        sp(c).edit().putString("l", JSONArray(list).toString()).apply()
     }
 
-    fun count(c: Context) = all(c).length()
+    @Synchronized
+    fun add(c: Context, app: String, text: String, kind: String = "fail", goal: String = "", n: Int = 1, u: Int = 0, b: Int = 0, t: Long = System.currentTimeMillis()) {
+        val clean = text.trim().take(260)
+        if (clean.length < 8) return
+        val l = load(c)
+        val w = words(clean)
+        val hit = l.firstOrNull { it.optString("app") == app && sim(words(it.optString("text")), w) >= 0.7 }
+        if (hit != null) {
+            hit.put("n", maxOf(hit.optInt("n", 1) + 1, n)).put("u", hit.optInt("u") + u).put("b", hit.optInt("b") + b)
+                .put("t", maxOf(hit.optLong("t"), t))
+            if (kind == "user") hit.put("kind", "user")
+            if (clean.length > hit.optString("text").length && kindOf(hit) == kind) hit.put("text", clean)
+        } else {
+            l.add(JSONObject().put("app", app).put("text", clean).put("kind", kind).put("g", words(goal).take(8).joinToString(" "))
+                .put("n", n).put("u", u).put("b", b).put("t", t))
+        }
+        trim(l)
+        save(c, l)
+    }
+
+    fun teach(c: Context, app: String, text: String) = add(c, app.ifBlank { "*" }, text, "user", n = 3)
+
+    fun recipe(c: Context, app: String, goal: String, steps: List<String>) =
+        add(c, app.ifBlank { "*" }, "Задача «${goal.trim().take(70)}»: " + steps.joinToString(" → "), "ok", goal)
+
+    @Synchronized
+    fun feedback(c: Context, success: Boolean) {
+        if (used.isEmpty()) return
+        val ids = used.toSet()
+        used = emptyList()
+        val l = load(c)
+        var changed = false
+        for (o in l) if (id(o) in ids) {
+            if (success) o.put("u", o.optInt("u") + 1) else if (kindOf(o) != "user") o.put("b", o.optInt("b") + 1)
+            changed = true
+        }
+        if (changed) { trim(l); save(c, l) }
+    }
+
+    @Synchronized
+    fun forPrompt(c: Context, appLabel: String, goal: String): String {
+        val now = System.currentTimeMillis()
+        val gw = words(goal)
+        val ranked = load(c).mapNotNull { o ->
+            val mine = appLabel.isNotBlank() && o.optString("app").equals(appLabel, true)
+            val general = o.optString("app") == "*"
+            val tw = words(o.optString("text")) + words(o.optString("g"))
+            val rel = if (gw.isEmpty()) 0.0 else gw.intersect(tw).size.toDouble() / gw.size
+            if (!mine && !general && rel < 0.4) return@mapNotNull null
+            val sc = score(o, now)
+            if (sc <= 0 && kindOf(o) != "user") return@mapNotNull null
+            o to ((if (mine) 3.0 else if (general) 1.0 else 0.0) + rel * 5 + sc * 0.3 + if (kindOf(o) == "user") 2.0 else 0.0)
+        }.sortedByDescending { it.second }.take(8).map { it.first }
+        used = ranked.map { id(it) }
+        if (ranked.isEmpty()) return ""
+        return "ЧТО Я УЖЕ ЗНАЮ (применяй; 🎓 — научил пользователь, ✅ — путь, который сработал, ⚠ — прошлая ошибка):\n" +
+            ranked.joinToString("\n") { "- ${icon(it)} [${it.optString("app")}] ${it.optString("text")}" }
+    }
+
+    @Synchronized
+    fun exportJson(c: Context): String = JSONObject().put("type", "miku-lessons").put("v", 2).put("lessons", JSONArray(load(c))).toString()
+
+    @Synchronized
+    fun importJson(c: Context, text: String): Int {
+        val root = try { JSONObject(text) } catch (_: Exception) { return -1 }
+        if (root.optString("type") != "miku-lessons") return -1
+        val arr = root.optJSONArray("lessons") ?: return -1
+        var n = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            add(c, o.optString("app"), o.optString("text"), kindOf(o), o.optString("g"), o.optInt("n", 1), o.optInt("u"), o.optInt("b"), o.optLong("t", System.currentTimeMillis()))
+            n++
+        }
+        return n
+    }
+
+    fun count(c: Context) = load(c).size
+
+    fun stats(c: Context): String {
+        val l = load(c)
+        return "${l.size} (🎓 ${l.count { kindOf(it) == "user" }} · ✅ ${l.count { kindOf(it) == "ok" }} · ⚠ ${l.count { kindOf(it) == "fail" }})"
+    }
+
     fun recent(c: Context, n: Int = 10): List<Pair<String, String>> =
-        (0 until all(c).length()).map { all(c).getJSONObject(it) }.sortedByDescending { it.optLong("t") }.take(n).map { it.optString("app") to it.optString("text") }
-    fun clear(c: Context) { sp(c).edit().clear().apply() }
+        load(c).sortedByDescending { it.optLong("t") }.take(n).map { it.optString("app") to "${icon(it)} ${it.optString("text")}" }
 
-    fun forPrompt(c: Context, appLabel: String): String {
-        val l = (0 until all(c).length()).map { all(c).getJSONObject(it) }
-        val mine = l.filter { appLabel.isNotBlank() && it.optString("app").equals(appLabel, true) }.sortedByDescending { it.optInt("n") }.take(6)
-        val general = l.filter { it.optString("app") == "*" }.sortedByDescending { it.optInt("n") }.take(3)
-        val s = (mine + general).joinToString("\n") { "- [${it.optString("app")}] ${it.optString("text")}" }
-        return if (s.isBlank()) "" else "УРОКИ ИЗ ПРОШЛЫХ ОШИБОК (применяй):\n$s"
-    }
+    fun clear(c: Context) { sp(c).edit().clear().apply() }
 }

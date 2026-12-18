@@ -108,9 +108,9 @@ class ProfileActivity : Activity() {
         val lessonsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fill() {
             lessonsBox.removeAllViews()
-            lessonsBox.addView(tv("🧠 Уроки на ошибках: ${Lessons.count(this@ProfileActivity)}", 15f, Color.WHITE, true))
+            lessonsBox.addView(tv("🧠 Обучение: ${Lessons.stats(this@ProfileActivity)}", 15f, Color.WHITE, true))
             val rec = Lessons.recent(this@ProfileActivity, 8)
-            lessonsBox.addView(tv(if (rec.isEmpty()) "Пока нет. Когда Мику ошибётся и найдёт, как правильно, она запишет урок и применит его в следующий раз." else rec.joinToString("\n\n") { "• [${it.first}] ${it.second}" }, 12.5f, Color.parseColor("#DDFFFF")))
+            lessonsBox.addView(tv(if (rec.isEmpty()) "Пока нет. Мику записывает ошибки и удачные пути сама, а ты можешь научить её правилом: напиши «научись: ...»." else rec.joinToString("\n\n") { "• [${it.first}] ${it.second}" }, 12.5f, Color.parseColor("#DDFFFF")))
         }
         fill()
         val clear = Button(this).apply { text = "Забыть уроки"; isAllCaps = false; setTextColor(Color.WHITE); Ui.pressFx(this, Color.GRAY, th.cardFill, Color.GRAY, 36f)

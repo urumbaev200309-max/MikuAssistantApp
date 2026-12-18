@@ -86,7 +86,49 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Throwable) { Toast.makeText(this, "Не удалось сохранить", Toast.LENGTH_LONG).show() }
     }
 
+    private var backupWithKeys = false
+    private val saveLessons = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) try {
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(Lessons.exportJson(this)) }
+            Toast.makeText(this, "Обучения сохранены: ${Lessons.count(this)}", Toast.LENGTH_LONG).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Не удалось сохранить", Toast.LENGTH_LONG).show() }
+    }
+    private val loadLessons = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val n = Lessons.importJson(this, contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+            Toast.makeText(this, if (n < 0) "Это не файл обучений Мику" else "Загружено обучений: $n", Toast.LENGTH_LONG).show()
+            refreshers.forEach { it() }
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
+    private val saveFull = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) try {
+            val txt = Backup.full(this, backupWithKeys)
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(txt) }
+            Toast.makeText(this, "Мику сохранена целиком", Toast.LENGTH_LONG).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Не удалось сохранить", Toast.LENGTH_LONG).show() }
+    }
+    private val loadFull = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val err = Backup.restore(this, contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+            if (err == null) { Toast.makeText(this, "Мику восстановлена", Toast.LENGTH_LONG).show(); recreate() }
+            else AlertDialog.Builder(this).setTitle("Не удалось восстановить").setMessage(err).setPositiveButton("Ок", null).show()
+        } catch (e: Throwable) { Toast.makeText(this, "Ошибка чтения файла", Toast.LENGTH_LONG).show() }
+    }
+
     override fun onResume() { super.onResume(); heroAnim?.start(); refreshers.forEach { it() } }
+    private fun teachDialog() {
+        val app = android.widget.EditText(this).apply { hint = "Приложение (можно оставить пустым)"; setSingleLine() }
+        val rule = android.widget.EditText(this).apply { hint = "Правило: что и как делать" }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 16, 48, 0); addView(app); addView(rule) }
+        AlertDialog.Builder(this).setTitle("Научить Мику").setView(box)
+            .setPositiveButton("Запомнить") { _, _ ->
+                if (rule.text.toString().trim().length < 8) { Toast.makeText(this, "Правило слишком короткое", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                Lessons.teach(this, app.text.toString().trim(), rule.text.toString())
+                Toast.makeText(this, "Запомнила 🎓", Toast.LENGTH_SHORT).show()
+                refreshers.forEach { it() }
+            }.setNegativeButton("Отмена", null).show()
+    }
+
     override fun onPause() { super.onPause(); heroAnim?.stop() }
 
     private fun neonBox(fill: Int, stroke: Int, radius: Float = 28f): GradientDrawable {
@@ -462,6 +504,16 @@ class MainActivity : AppCompatActivity() {
             ModelPack.reset(this); recreate()
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
         })
+
+        root.addView(header("☁ Сохранение Мику"))
+        val lessonsStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
+        refreshers.add { lessonsStatus.text = "Обучение: ${Lessons.stats(this)}" }
+        root.addView(lessonsStatus)
+        root.addView(neonBtn("🎓 Научить Мику правилу", pink) { teachDialog() })
+        root.addView(neonBtn("🎓 Сохранить обучения в файл", teal) { saveLessons.launch("miku_lessons.json") })
+        root.addView(neonBtn("🎓 Загрузить обучения из файла", pink) { loadLessons.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("💾 Сохранить всё в файл", teal) { backupWithKeys = true; saveFull.launch("miku_backup.json") })
+        root.addView(neonBtn("📂 Восстановить всё из файла", pink) { loadFull.launch(arrayOf("application/json", "text/plain", "*/*")) })
 
         // Голос
         root.addView(header("🎙 Голос Мику"))

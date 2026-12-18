@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="sharedpref" path="miku_prefs.xml" />
+    <include domain="sharedpref" path="miku_rel.xml" />
+    <include domain="sharedpref" path="miku_lessons.xml" />
+    <include domain="sharedpref" path="miku_models.xml" />
+    <include domain="file" path="models" />
+    <include domain="file" path="custom_model.json" />
+    <include domain="file" path="custom_voice.json" />
+    <include domain="file" path="voice_samples" />
+</full-backup-content>

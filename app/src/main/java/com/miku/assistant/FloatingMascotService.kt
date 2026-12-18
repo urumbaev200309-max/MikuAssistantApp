@@ -489,17 +489,6 @@ class FloatingMascotService : Service() {
         (if (step.elementId > 0) acc.getCoordsById(step.elementId) else null)
             ?: (if (step.x > 0 && step.y > 0) android.graphics.Point(step.x, step.y) else if (step.target.isNotBlank()) acc.findCoordsByText(step.target) else null)
 
-    @Volatile private var autoArtAt = 0L
-
-    private fun runGenArt(prompt: String, colors: Int): Boolean {
-        if (MikuCanvasHost.view == null) { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(1300) }
-        val v = MikuCanvasHost.view
-        val bmp = if (v == null || prefs.provider != "gemini") null else ImageGen.generate(prefs.apiKey.trim(), prompt)
-        if (bmp == null) { showUndertaleSpeech(if (prefs.provider != "gemini") "Для генерации нужен ключ Gemini." else "Картинка не получилась: ${ImageGen.lastError}"); return false }
-        MikuCanvasHost.ref = bmp
-        return v!!.paintReference(bmp, if (colors in 4..18) colors else 14, 4) { cancelFlag.get() } > 0
-    }
-
     private fun captureBitmapClean(acc: AssistantAccessibilityService?): android.graphics.Bitmap? {
         if (acc == null) return null
         val latch = CountDownLatch(1)
@@ -896,6 +885,12 @@ class FloatingMascotService : Service() {
             prefs.appendHistory("Вы", goal); prefs.appendHistory("Мику", line)
             playFun("sad", 3000); showUndertaleSpeech(line); return
         }
+        Regex("^(научись|правило)\\s*[:：]\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(goal.trim())?.let { m ->
+            prefs.appendHistory("Вы", goal)
+            Lessons.teach(this, "", m.groupValues[2])
+            showUndertaleSpeech("Запомнила правило! 🎓")
+            return
+        }
         prefs.appendHistory("Вы", goal)
         isThinking = true
         updateAnim()
@@ -903,6 +898,7 @@ class FloatingMascotService : Service() {
 
         thread {
             val stepHistory = mutableListOf<String>()
+            val okPath = mutableListOf<String>(); var outcome = 0; var lastApp = ""
             var engineTapsLeft = 0; var guardRejects = 0; var engineConsec = 0; var lastEngineMove = ""
             try {
                 val acc = AssistantAccessibilityService.instance
@@ -925,7 +921,7 @@ class FloatingMascotService : Service() {
                     val step = denorm(rawStep, dw, dh)
                     if (cancelFlag.get()) break
                     if (stepNum == 1) Relationship.onMessage(this, rawStep.tone, rawStep.risk, goal)
-                    if (rawStep.lesson.isNotBlank()) Lessons.add(this, appLabel(AssistantAccessibilityService.currentPkg), rawStep.lesson)
+                    if (rawStep.lesson.isNotBlank()) Lessons.add(this, appLabel(AssistantAccessibilityService.currentPkg), rawStep.lesson, goal = goal)
                     realtime = step.realtime
                     if (step.remember.isNotBlank()) prefs.addFact(step.remember)
                     if (step.emotion.isNotBlank()) playEmotion(step.emotion)
@@ -935,6 +931,7 @@ class FloatingMascotService : Service() {
                         prefs.appendHistory("Мику", UndertaleSpeaker.stripTags(step.reply).ifBlank { step.reply })
                     }
 
+                    if (step.action == "done" && prefs.workMode == "agent") outcome = 1
                     if (prefs.workMode != "agent" || step.action == "done" || step.action == "ask") {
                         handler.post { playFun("happy", 2500) }
                         break
@@ -965,8 +962,6 @@ class FloatingMascotService : Service() {
                             "read_notifications" -> { showNotificationDigest(true); true }
                             "root" -> runRoot(step)
                             "paint_setup" -> denormSetup(step.setupJson, dw, dh)?.let { Painter.parseSetup(it); true } ?: false
-                            "canvas_open" -> { startActivity(android.content.Intent(this, DrawActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(900); true }
-                            "gen_art" -> runGenArt(step.text.ifBlank { step.target }, step.amount)
                             "trace" -> denormSetup(step.setupJson, dw, dh)?.let { tj ->
                                 val bmp = if (tj.optString("path").isBlank()) captureBitmapClean(acc) else null
                                 val n = if (acc == null) 0 else unblocked(60L, 200L) { ArtKit.trace(acc, tj, bmp) { cancelFlag.get() } }
@@ -986,26 +981,6 @@ class FloatingMascotService : Service() {
 
                     if (acc == null) {
                         showUndertaleSpeech("Включи Спец. возможности в настройках, чтобы я могла нажимать!")
-                        break
-                    }
-                    val hostV = MikuCanvasHost.view
-                    if (hostV != null && step.action == "draw") {
-                        val layer = org.json.JSONObject().put("tool", "pen")
-                        if (step.shapesJson.isNotBlank()) layer.put("shapes", org.json.JSONArray(step.shapesJson))
-                        val sa = org.json.JSONArray()
-                        for (st in step.strokes) { val pa = org.json.JSONArray(); for (p in st) pa.put(org.json.JSONArray().put(if (step.normalized) p.first else p.first * 1000 / sw).put(if (step.normalized) p.second else p.second * 1000 / resources.displayMetrics.heightPixels)); sa.put(pa) }
-                        layer.put("strokes", sa)
-                        val okc = CanvasPainter.run(hostV, org.json.JSONArray().put(layer)) { cancelFlag.get() } > 0
-                        stepHistory.add("draw(canvas) -> executed=$okc"); Thread.sleep(300)
-                        continue
-                    }
-                    if (step.action in setOf("draw", "paint") && prefs.provider == "gemini" && System.currentTimeMillis() - autoArtAt > 180000L &&
-                        Regex("(?i)(нарису|рису|нарисов|аниме|портрет|персонаж|девочк|девушк|мальчик|парня|кот|собак|draw)").containsMatchIn(goal) &&
-                        !Regex("(?i)(круг|овал|квадрат|треугольн|линию|линии|звезд|сердц|спираль|волн|circle|square|line)").containsMatchIn(goal)) {
-                        autoArtAt = System.currentTimeMillis()
-                        showUndertaleSpeech("Сначала сгенерирую нормальный арт, потом перерисую его!")
-                        val okg = runGenArt(goal, 14)
-                        stepHistory.add("gen_art(auto) -> executed=$okg")
                         break
                     }
                     // Защита: не нажимать на собственное приложение
@@ -1163,6 +1138,7 @@ class FloatingMascotService : Service() {
                     val foregroundAfter = acc.foregroundPackageName()
                     val stateChanged = screenAfter != screen || foregroundAfter != foregroundBefore
                     stepHistory.add("${step.action}(${step.target}) at=(${rawStep.x},${rawStep.y})->(${rawStep.x2},${rawStep.y2}) pts=${rawStep.points.take(4)} -> executed=$ok; stateChanged=$stateChanged; foreground=$foregroundAfter; after=${screenAfter.take(700)}")
+                    if (ok && stateChanged) { okPath.add(step.action + if (step.target.isNotBlank()) "(" + step.target.take(24) + ")" else ""); lastApp = appLabel(foregroundAfter) }
                     if (step.action in setOf("click", "long_press", "double_tap") && rawStep.x > 0 && rawStep.y > 0) {
                         if (!ok || !stateChanged) failedTaps.add(Triple(step.action, rawStep.x to rawStep.y, step.target))
                         else if (failedTaps.isNotEmpty()) {
@@ -1181,12 +1157,17 @@ class FloatingMascotService : Service() {
                     val repeatedFailure = stepHistory.takeLast(3).count { it.contains("executed=false") && it.substringBefore(" ->") == stepHistory.last().substringBefore(" ->") }
                     if (repeatedFailure >= 2) {
                         showUndertaleSpeech("Два раза не получилось. Останавливаюсь, чтобы не зациклиться.")
+                        outcome = -1
                         break
                     }
                 }
             } catch (_: Exception) {
                 if (!cancelFlag.get()) showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
             } finally {
+                if (!cancelFlag.get() && outcome != 0) {
+                    Lessons.feedback(this, outcome > 0)
+                    if (outcome > 0 && okPath.size in 2..8) Lessons.recipe(this, lastApp, goal, okPath)
+                }
                 handler.postDelayed({
                     isThinking = false
                     if (!isSleeping) updateAnim()
@@ -1234,7 +1215,7 @@ class FloatingMascotService : Service() {
         val parts = ArrayList<String>()
         parts.add(Relationship.promptNote(this))
         if (Relationship.isCrisis(goal)) parts.add("ВАЖНО: пользователю, возможно, плохо. Ответь тепло и бережно, без упрёков и шуток, предложи поговорить с близким человеком или позвонить в экстренную/кризисную службу своей страны. Не выполняй действий на экране.")
-        val les = Lessons.forPrompt(this, appLabel(AssistantAccessibilityService.currentPkg))
+        val les = Lessons.forPrompt(this, appLabel(AssistantAccessibilityService.currentPkg), goal)
         if (les.isNotBlank()) parts.add(les)
         if (prefs.rootEnabled) parts.add("Root-режим: " + if (RootShell.available()) "ВКЛЮЧЁН" else "включён, но root на телефоне не найден")
         return parts.joinToString("\n")

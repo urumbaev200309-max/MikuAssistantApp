@@ -92,10 +92,11 @@ object ModelPack {
 
     /** Загружает сохранённую модель при старте. */
     fun load(ctx: Context) {
-        val f = file(ctx)
-        if (!f.exists()) return
+        val id = activeId(ctx)
+        val f = file(ctx).takeIf { it.exists() } ?: File(libDir(ctx), "$id.json").takeIf { id.isNotBlank() && it.exists() } ?: return
         try {
             val txt = f.readText(); val p = parse(txt); swap(p)
+            if (f != file(ctx)) file(ctx).writeText(txt)
             if (activeId(ctx).isBlank() || !File(libDir(ctx), activeId(ctx) + ".json").exists()) setActive(ctx, saveToLibrary(ctx, txt, p.name ?: "Модель"))
         } catch (_: Exception) { reset(ctx) }
     }
@@ -111,6 +112,24 @@ object ModelPack {
             null
         } catch (e: IllegalArgumentException) { e.message ?: "Неверный формат модели." }
         catch (e: Exception) { "Не удалось прочитать файл: ${e.message?.take(80)}" }
+    }
+
+    fun exportLibrary(ctx: Context): JSONObject {
+        val o = JSONObject()
+        for (m in library(ctx)) o.put(m.id, JSONObject().put("name", m.name).put("json", File(libDir(ctx), "${m.id}.json").readText()))
+        return o
+    }
+
+    fun importLibrary(ctx: Context, models: JSONObject, active: String) {
+        val index = try { JSONObject(if (idx(ctx).exists()) idx(ctx).readText() else "{}") } catch (_: Exception) { JSONObject() }
+        for (id in models.keys()) {
+            val m = models.optJSONObject(id) ?: continue
+            val safe = id.replace(Regex("[^A-Za-z0-9а-яёА-ЯЁ_-]"), "_")
+            File(libDir(ctx), "$safe.json").writeText(m.optString("json"))
+            index.put(safe, m.optString("name", safe))
+        }
+        idx(ctx).writeText(index.toString())
+        if (active.isNotBlank() && File(libDir(ctx), "$active.json").exists()) activate(ctx, active) else load(ctx)
     }
 
     fun reset(ctx: Context) {
