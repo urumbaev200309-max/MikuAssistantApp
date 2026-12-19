@@ -574,6 +574,7 @@ class FloatingMascotService : Service() {
             mascotView.visibility = android.view.View.INVISIBLE
             speechBubble?.visibility = android.view.View.INVISIBLE
             panelView?.visibility = android.view.View.INVISIBLE
+            stopView?.visibility = android.view.View.INVISIBLE
             latch.countDown()
         }
         latch.await()
@@ -583,6 +584,7 @@ class FloatingMascotService : Service() {
             mascotView.visibility = android.view.View.VISIBLE
             speechBubble?.visibility = android.view.View.VISIBLE
             panelView?.visibility = android.view.View.VISIBLE
+            stopView?.visibility = android.view.View.VISIBLE
         }
         return res
     }
@@ -735,7 +737,7 @@ class FloatingMascotService : Service() {
 
     /** Круглое меню вокруг Мику: цвета и имя — из текущей модели. */
     private fun toggleRadialMenu() {
-        if (panelView == null && (isThinking || speaking)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
+        if (panelView == null && (isThinking || speaking || agentMoving)) { stopAll(); if (isThinking) showUndertaleSpeech("Остановлено!"); return }
         if (panelView != null) { dismissPanel(); return }
         refreshTheme()
         val ctx = this
@@ -899,6 +901,7 @@ class FloatingMascotService : Service() {
         thread {
             val stepHistory = mutableListOf<String>()
             val okPath = mutableListOf<String>(); var outcome = 0; var lastApp = ""
+            if (prefs.workMode == "agent") showStopButton()
             var engineTapsLeft = 0; var guardRejects = 0; var engineConsec = 0; var lastEngineMove = ""
             try {
                 val acc = AssistantAccessibilityService.instance
@@ -1092,7 +1095,7 @@ class FloatingMascotService : Service() {
                             break
                         }
                         "paint" -> {
-                            val la = if (step.layersJson.isNotBlank()) org.json.JSONArray(step.layersJson) else null
+                            val la = if (step.layersJson.isNotBlank()) org.json.JSONArray(step.layersJson).let { if (noHatch(goal)) hatchFree(it) else it } else null
                             if (la == null) false else {
                                 val n = unblocked(60L, 200L) { Painter.run(acc, la, if (step.canvas.size == 4) DrawCompiler.Canvas(step.canvas[0], step.canvas[1], step.canvas[2], step.canvas[3]) else null) { cancelFlag.get() } }
                                 if (n < 0) { showUndertaleSpeech("Сначала нужно найти холст и инструменты — делаю настройку рисования."); false } else n > 0
@@ -1104,7 +1107,7 @@ class FloatingMascotService : Service() {
                         "draw" -> {
                             val cv = if (step.canvas.size == 4) DrawCompiler.Canvas(step.canvas[0], step.canvas[1], step.canvas[2], step.canvas[3]) else DrawCompiler.Canvas(0, 0, sw, sh)
                             val compiled = if (step.shapesJson.isNotBlank() || step.normalized)
-                                DrawCompiler.compile(cv, if (step.shapesJson.isNotBlank()) org.json.JSONArray(step.shapesJson) else null, step.strokes, step.normalized)
+                                DrawCompiler.compile(cv, if (step.shapesJson.isNotBlank()) org.json.JSONArray(step.shapesJson).let { if (noHatch(goal)) dropFill(it) else it } else null, step.strokes, step.normalized)
                             else step.strokes
                             if (compiled.isNotEmpty() && (step.shapesJson.isNotBlank() || step.normalized)) {
                                 walkToAndWait(compiled[0][0].first, compiled[0][0].second)
@@ -1164,6 +1167,7 @@ class FloatingMascotService : Service() {
             } catch (_: Exception) {
                 if (!cancelFlag.get()) showUndertaleSpeech("Ой, что-то пошло не так... Попробуй повторить чуть позже!")
             } finally {
+                hideStopButton()
                 if (!cancelFlag.get() && outcome != 0) {
                     Lessons.feedback(this, outcome > 0)
                     if (outcome > 0 && okPath.size in 2..8) Lessons.recipe(this, lastApp, goal, okPath)
@@ -1179,6 +1183,7 @@ class FloatingMascotService : Service() {
     /** Мгновенная остановка: речь, печать, запрос к нейросети, шаги агента. */
     private fun stopAll() {
         cancelFlag.set(true)
+        hideStopButton()
         stopTypingFlag.set(true)
         realtime = false
         speaker.stopSpeaking()
@@ -1347,6 +1352,88 @@ class FloatingMascotService : Service() {
         handler.postDelayed({ next(0) }, 900L)
     }
 
+    private var stopView: View? = null
+
+    private fun showStopButton() {
+        handler.post {
+            if (stopView != null) return@post
+            val d = resources.displayMetrics.density
+            val sz = (46 * d).toInt()
+            val v = TextView(this).apply {
+                text = "■"
+                textSize = 20f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xCCE53935.toInt()) }
+                setOnClickListener { stopAll(); showUndertaleSpeech("Остановлено!") }
+            }
+            val lp = WindowManager.LayoutParams(sz, sz, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
+                .apply { gravity = Gravity.TOP or Gravity.START; x = (8 * d).toInt(); y = (44 * d).toInt() }
+            try { windowManager.addView(v, lp); stopView = v } catch (_: Exception) {}
+        }
+    }
+
+    private fun hideStopButton() {
+        handler.post {
+            stopView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+            stopView = null
+        }
+    }
+
+    private fun noHatch(goal: String) =
+        Regex("(?iu)без\\s+(штрих|заштрих)|не\\s+(штрихуй|заштриховывай|используй\\s+штрих)").containsMatchIn(goal)
+
+    private fun dropFill(arr: org.json.JSONArray): org.json.JSONArray {
+        fun walk(x: Any?) {
+            when (x) {
+                is org.json.JSONObject -> { x.remove("fill"); x.remove("angle"); x.remove("cross"); x.keys().asSequence().toList().forEach { walk(x.opt(it)) } }
+                is org.json.JSONArray -> for (i in 0 until x.length()) walk(x.opt(i))
+            }
+        }
+        walk(arr)
+        return arr
+    }
+
+    private fun centerOf(s: org.json.JSONObject): org.json.JSONArray? {
+        if (s.optString("type") !in setOf("circle", "ellipse", "rect", "polygon", "star", "heart")) return null
+        val p = s.optJSONArray("pts")
+        val cx: Double
+        val cy: Double
+        when {
+            s.has("cx") && s.has("cy") -> { cx = s.optDouble("cx"); cy = s.optDouble("cy") }
+            s.has("x") && s.has("y") && s.has("w") && s.has("h") -> { cx = s.optDouble("x") + s.optDouble("w") / 2; cy = s.optDouble("y") + s.optDouble("h") / 2 }
+            p != null && p.length() > 0 -> {
+                var sx = 0.0
+                var sy = 0.0
+                for (i in 0 until p.length()) { val q = p.optJSONArray(i) ?: continue; sx += q.optDouble(0); sy += q.optDouble(1) }
+                cx = sx / p.length(); cy = sy / p.length()
+            }
+            s.has("x") && s.has("y") -> { cx = s.optDouble("x"); cy = s.optDouble("y") }
+            else -> return null
+        }
+        return org.json.JSONArray().put(cx).put(cy)
+    }
+
+    private fun hatchFree(layers: org.json.JSONArray): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        for (i in 0 until layers.length()) {
+            val l = layers.optJSONObject(i) ?: continue
+            val shapes = l.optJSONArray("shapes")
+            val pts = org.json.JSONArray()
+            if (shapes != null) for (j in 0 until shapes.length()) {
+                val sh = shapes.optJSONObject(j) ?: continue
+                if (sh.optBoolean("fill", false)) centerOf(sh)?.let { pts.put(it) }
+            }
+            out.put(dropFill(l))
+            if (pts.length() > 0 && l.optString("tool") != "fill") {
+                val fl = org.json.JSONObject().put("tool", "fill").put("fill_points", pts)
+                if (l.has("color")) fl.put("color", l.opt("color"))
+                out.put(fl)
+            }
+        }
+        return out
+    }
+
     private fun startAsForeground() {
         val chId = "miku_overlay"
         val mgr = getSystemService(NotificationManager::class.java)
@@ -1355,6 +1442,7 @@ class FloatingMascotService : Service() {
             .setContentTitle((if (ModelPack.active) (ModelPack.name ?: "Мику") else "Мику 2.0") + " активна")
             .setContentText("Тап по Мику — панель, 2× тап — мини-режим")
             .setSmallIcon(R.mipmap.ic_launcher)
+            .addAction(R.mipmap.ic_launcher, "■ Стоп", android.app.PendingIntent.getService(this, 7, Intent(this, FloatingMascotService::class.java).setAction("miku_stop"), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))
             .build()
         startForeground(101, notif)
     }
@@ -1376,6 +1464,7 @@ class FloatingMascotService : Service() {
 
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "miku_stop") { stopAll(); showUndertaleSpeech("Остановлено!") }
         if (intent?.getBooleanExtra("start_voice", false) == true) {
             lastInteractTime = System.currentTimeMillis()
             isSleeping = false
