@@ -68,6 +68,16 @@ class FloatingMascotService : Service() {
     private var lowBattery = false
     private var lastInteractTime = System.currentTimeMillis()
     private var lastTapTime = 0L
+    @Volatile private var sleepUntil = 0L
+    private var longPressed = false
+    private var velX = 0f
+    private var tapBurst = 0
+    private var tapBurstAt = 0L
+    private var lastEmoteAt = 0L
+    private var lastGreetAt = 0L
+    private var lastShakeAt = 0L
+    private var shakeHits = 0
+    private val longPressRunnable = Runnable { if (isDragging && !dragMoved && !isSleeping) { longPressed = true; emote("hug") } }
     private var lastScreenHash = 0
     private var lastCuriosityTime = 0L
     private var walking = false
@@ -104,10 +114,12 @@ class FloatingMascotService : Service() {
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> goSleep()
-                Intent.ACTION_SCREEN_ON -> wakeUp()
-                Intent.ACTION_USER_PRESENT -> if (prefs.notifDigest) thread { Thread.sleep(1300); showNotificationDigest(false) }
+                Intent.ACTION_SCREEN_OFF -> { goSleep(); setShake(false) }
+                Intent.ACTION_SCREEN_ON -> { wakeUp(); setShake(true) }
+                Intent.ACTION_USER_PRESENT -> { greetByTime(); if (prefs.notifDigest) thread { Thread.sleep(1300); showNotificationDigest(false) } }
                 Intent.ACTION_POWER_CONNECTED -> playFun("sparkle", 3500)
+                Intent.ACTION_POWER_DISCONNECTED -> emote("unplug")
+                Intent.ACTION_HEADSET_PLUG -> if (intent.getIntExtra("state", 0) == 1) emote("headset") else emote("headset_off")
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
                     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
@@ -136,6 +148,84 @@ class FloatingMascotService : Service() {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post(block)
     }
 
+    private val EMOTES: Map<String, Pair<String, List<String>>> = mapOf(
+        "annoyed" to ("annoyed" to listOf("Ну хватит тыкать…", "Мне же щекотно!", "Это уже не смешно!")),
+        "dizzy" to ("dizzy" to listOf("Ой… голова кружится…", "Всё вертится!", "Хватит, я сейчас упаду!")),
+        "angry" to ("angry" to listOf("Всё, я обиделась!", "Сейчас рассержусь по-настоящему!")),
+        "hug" to ("hug" to listOf("Обнимашки!", "Тепло-тепло…", "Мне так приятно!")),
+        "fling" to ("spin" to listOf("Вжух!", "Ух, быстро!", "Я лечу!")),
+        "shake" to ("dizzy" to listOf("Ай-ай, не тряси!", "Землетрясение?!", "Мир кружится!")),
+        "unplug" to ("sigh" to listOf("Отключила от зарядки… ладно.", "Без провода свободнее, да?")),
+        "headset" to ("dance" to listOf("Наушники! Что слушаем?", "Музыка-а! 🎵")),
+        "headset_off" to ("sigh" to listOf("Наушники отключились.")),
+        "begin" to ("excited" to emptyList()),
+        "success" to ("proud" to emptyList()),
+        "fail" to ("cry" to emptyList())
+    )
+
+    private fun emote(kind: String, say: Boolean = true) {
+        val e = EMOTES[kind] ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastEmoteAt < 600L) return
+        lastEmoteAt = now
+        playFun(e.first, 2600)
+        if (say && e.second.isNotEmpty() && speechBubble == null && !isThinking) showUndertaleSpeech(e.second.random())
+    }
+
+    private fun emotionAnim(e: String): String? = when (e.lowercase().trim()) {
+        "happy", "joy" -> "happy"
+        "excited", "love", "laugh", "giggle", "surprised", "sad", "cry", "wink", "angry", "annoyed", "think", "proud", "sleepy",
+        "confused", "scared", "bored", "dizzy", "hug", "nod", "shake_no", "bow", "clap", "sigh", "stretch", "peek", "wiggle",
+        "dance", "wave", "sparkle" -> e.lowercase().trim()
+        "shy", "embarrassed" -> "shy"
+        else -> null
+    }
+
+    private fun greetByTime() {
+        val now = System.currentTimeMillis()
+        if (now - lastGreetAt < 5 * 3600000L || isThinking || agentMoving) return
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val (anim, text) = when (h) {
+            in 5..10 -> "stretch" to "Доброе утро! Как спалось?"
+            in 11..17 -> "wave" to "Привет! Чем займёмся?"
+            in 18..22 -> "happy" to "Добрый вечер! Как прошёл день?"
+            else -> "yawn" to "Ты ещё не спишь? Я рядом."
+        }
+        lastGreetAt = now
+        playFun(anim, 2600)
+        if (speechBubble == null) showUndertaleSpeech(text)
+    }
+
+    private val shakeListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()).toFloat() / android.hardware.SensorManager.GRAVITY_EARTH
+            val now = System.currentTimeMillis()
+            if (g > 2.6f && now - lastShakeAt > 250L) {
+                shakeHits = if (now - lastShakeAt < 1200L) shakeHits + 1 else 1
+                lastShakeAt = now
+                if (shakeHits >= 3 && !isThinking && !agentMoving) {
+                    shakeHits = 0
+                    handler.post { if (isSleeping) wakeUp(); emote("shake") }
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+
+    private fun setShake(on: Boolean) {
+        try {
+            val sm = getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager
+            sm.unregisterListener(shakeListener)
+            if (on) sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(shakeListener, it, android.hardware.SensorManager.SENSOR_DELAY_UI) }
+        } catch (_: Exception) {}
+    }
+
+    private fun spontaneousWake() {
+        wakeUp()
+        if (speechBubble == null && Math.random() < 0.5) showUndertaleSpeech(listOf("Ой, я немного вздремнула!", "Хм? Я проснулась!", "Потянулась и проснулась!", "Не спится… давай что-нибудь поделаем?").random())
+    }
+
     private fun baseAnimId(now: Long = System.currentTimeMillis()): String = when {
         isDragging && dragMoved -> "held"
         isSleeping -> "sleep"
@@ -162,6 +252,7 @@ class FloatingMascotService : Service() {
 
     private fun goSleep() = onMain {
         isSleeping = true; walking = false; funAnim = null
+        sleepUntil = System.currentTimeMillis() + (50_000L..150_000L).random()
         miku.minFrameMs = 100L
         miku.play("sleep", true)
     }
@@ -201,6 +292,7 @@ class FloatingMascotService : Service() {
         override fun run() {
             val now = System.currentTimeMillis()
             val pMode = prefs.powerMode
+            if (isSleeping && now > sleepUntil && (getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive) spontaneousWake()
             miku.minFrameMs = when {
                 isSleeping -> 100L
                 lowBattery || pMode == "eco" -> 66L
@@ -306,6 +398,8 @@ class FloatingMascotService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
         }
         registerReceiver(systemReceiver, filter)
 
@@ -344,6 +438,10 @@ class FloatingMascotService : Service() {
                     isDragging = true
                     dragMoved = false
                     walking = false
+                    velX = 0f
+                    longPressed = false
+                    handler.removeCallbacks(longPressRunnable)
+                    handler.postDelayed(longPressRunnable, 650L)
                     lastRawX = event.rawX
                     startX = mascotParams.x
                     startY = mascotParams.y
@@ -354,8 +452,9 @@ class FloatingMascotService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - touchX
                     val dy = event.rawY - touchY
-                    if (abs(dx) > 20 || abs(dy) > 20) { dragMoved = true; updateAnim() }
+                    if (abs(dx) > 20 || abs(dy) > 20) { dragMoved = true; handler.removeCallbacks(longPressRunnable); updateAnim() }
                     miku.extraRot = (miku.extraRot * 0.8f + (event.rawX - lastRawX) * 1.1f).coerceIn(-22f, 22f)
+                    velX = velX * 0.6f + (event.rawX - lastRawX) * 0.4f
                     lastRawX = event.rawX
                     mascotParams.x = startX + dx.toInt()
                     mascotParams.y = startY + dy.toInt()
@@ -363,11 +462,23 @@ class FloatingMascotService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPressRunnable)
                     isDragging = false
                     xf = mascotParams.x.toFloat()
-                    if (dragMoved) { dragMoved = false; miku.play(baseAnimId(), true); miku.react("land") { updateAnim() } }
-                    else miku.react("hop") { updateAnim() }
-                    if (abs(event.rawX - touchX) < 14 && abs(event.rawY - touchY) < 14) {
+                    if (longPressed) { longPressed = false; updateAnim(); return@setOnTouchListener true }
+                    if (dragMoved) {
+                        dragMoved = false
+                        miku.play(baseAnimId(), true)
+                        if (abs(velX) > 38f) emote("fling") else miku.react("land") { updateAnim() }
+                    } else miku.react(if (Math.random() < 0.5) "hop" else "poke") { updateAnim() }
+                    val nowT = System.currentTimeMillis()
+                    val isTap = abs(event.rawX - touchX) < 14 && abs(event.rawY - touchY) < 14
+                    if (isTap) {
+                        tapBurst = if (nowT - tapBurstAt < 1100L) tapBurst + 1 else 1
+                        tapBurstAt = nowT
+                        when (tapBurst) { 3 -> emote("annoyed"); 5 -> emote("dizzy"); 8 -> emote("angry") }
+                    }
+                    if (isTap && tapBurst < 3) {
                         val now = System.currentTimeMillis()
                         if (now - lastTapTime < 280L) {
                             toggleMiniMode()
@@ -393,6 +504,7 @@ class FloatingMascotService : Service() {
         nextBehaviorAt = System.currentTimeMillis() + 4000L
         nextBlinkAt = System.currentTimeMillis() + 2500L
         miku.start()
+        setShake(true)
         AssistantAccessibilityService.onAppChanged = { pkg -> handler.post { reactToApp(pkg) } }
         NotifStore.onSystemEvent = { kind -> handler.post { reactToSystemEvent(kind) } }
         miku.react("surprised") { miku.react("wave") { updateAnim() } }
@@ -600,6 +712,7 @@ class FloatingMascotService : Service() {
 
     private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null, emotion: String = "") {
         val displayText = UndertaleSpeaker.stripTags(fullText).ifBlank { fullText }
+        if (emotion.isNotBlank()) emotionAnim(emotion)?.let { playFun(it, 2400) }
         stopTypingFlag.set(false)
         handler.post {
             if (speechBubble == null) {
@@ -901,7 +1014,7 @@ class FloatingMascotService : Service() {
         thread {
             val stepHistory = mutableListOf<String>()
             val okPath = mutableListOf<String>(); var outcome = 0; var lastApp = ""
-            if (prefs.workMode == "agent") showStopButton()
+            if (prefs.workMode == "agent") { showStopButton(); emote("begin", false) }
             var engineTapsLeft = 0; var guardRejects = 0; var engineConsec = 0; var lastEngineMove = ""
             try {
                 val acc = AssistantAccessibilityService.instance
@@ -1169,6 +1282,7 @@ class FloatingMascotService : Service() {
             } finally {
                 hideStopButton()
                 if (!cancelFlag.get() && outcome != 0) {
+                    emote(if (outcome > 0) "success" else "fail", false)
                     Lessons.feedback(this, outcome > 0)
                     if (outcome > 0 && okPath.size in 2..8) Lessons.recipe(this, lastApp, goal, okPath)
                 }
@@ -1292,6 +1406,12 @@ class FloatingMascotService : Service() {
             listOf("camera").any { it in p } -> { playFun("wink", 0); showUndertaleSpeech("Скажи «сыр»!") }
             listOf("music", "spotify", "yandex.music", "deezer").any { it in p } -> playFun("dance", 4500)
             listOf("telegram", "whatsapp", "vkontakte", "viber", "messenger").any { it in p } -> playFun("wave", 0)
+            listOf("chrome", "browser", "firefox", "opera").any { it in p } -> playFun("peek", 0)
+            listOf("photos", "gallery").any { it in p } -> playFun("sparkle", 2600)
+            listOf("maps", "navigator", "taxi").any { it in p } -> playFun("nod", 0)
+            listOf("bank", "sber", "tinkoff", "wallet").any { it in p } -> { playFun("peek", 0); if (Math.random() < 0.5) showUndertaleSpeech("Я не подглядываю!") }
+            listOf("calculator", "calc").any { it in p } -> playFun("think", 2200)
+            listOf("clock", "alarm").any { it in p } -> playFun("yawn", 0)
             "settings" in p -> playFun("think", 2500)
             else -> {}
         }
@@ -1449,6 +1569,7 @@ class FloatingMascotService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        setShake(false)
         unregisterReceiver(systemReceiver)
         handler.removeCallbacks(walkRunnable)
         miku.stop()

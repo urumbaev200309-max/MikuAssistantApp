@@ -33,9 +33,11 @@ object NotifStore {
             else -> null
         }
     }
+    @Volatile private var lastRec = 0L
     fun fireSystem(kind: String) {
         val n = System.currentTimeMillis()
-        if (n - lastSys < 4000L) return
+        if (n - lastSys < 6000L) return
+        if (kind == "recording") { if (n - lastRec < 300000L) return; lastRec = n }
         lastSys = n
         onSystemEvent?.invoke(kind)
     }

@@ -21,6 +21,7 @@ object ModelPack {
     @Volatile var name: String? = null
     @Volatile var frames: Map<String, Bitmap> = emptyMap()
     @Volatile var anims: Map<String, MikuAnimator.Anim> = emptyMap()
+    @Volatile var aliases: Map<String, String> = emptyMap()
     private val drawables = HashMap<String, BitmapDrawable>()
     val active: Boolean get() = frames.containsKey("idle")
 
@@ -51,7 +52,7 @@ object ModelPack {
     fun activate(ctx: Context, id: String): String? = try {
         val txt = File(libDir(ctx), "$id.json").readText()
         val parsed = parse(txt); file(ctx).writeText(txt); swap(parsed); setActive(ctx, id); null
-    } catch (e: Exception) { "Не удалось открыть модель: ${e.message?.take(80)}" }
+    } catch (e: Throwable) { "Не удалось открыть модель: ${e.message?.take(80)}" }
 
     fun removeSaved(ctx: Context, id: String) {
         File(libDir(ctx), "$id.json").delete()
@@ -84,9 +85,27 @@ object ModelPack {
         return counts.maxByOrNull { it.value }?.key
     }
 
+    private val FALLBACK = mapOf(
+        "happy2" to "happy", "laugh1" to "happy", "laugh2" to "happy", "cheer1" to "happy", "cheer2" to "happy2",
+        "love2" to "love1", "love1" to "happy", "sad2" to "sad", "sleep2" to "sleep", "sleep3" to "sleep2",
+        "surprised2" to "surprised", "think2" to "think1", "think3" to "think2", "talk2" to "talk1", "talk3" to "talk1",
+        "walk2" to "walk1", "walk3" to "walk1", "walk4" to "walk2", "idle2" to "idle", "idle3" to "idle",
+        "wave2" to "wave1", "wave3" to "wave1", "wave1" to "happy", "dance2" to "dance1", "dance3" to "dance1",
+        "dance4" to "dance2", "dance1" to "happy", "sparkle" to "happy", "wink" to "happy", "shy" to "idle",
+        "angry" to "idle", "yawn" to "sleep", "blink" to "idle", "held" to "surprised", "look_l" to "idle", "look_r" to "idle",
+        "excited" to "happy", "proud" to "happy", "scared" to "surprised", "confused" to "think1", "annoyed" to "angry",
+        "dizzy" to "surprised2", "bored" to "sleep", "cry" to "sad", "giggle" to "laugh1", "hug" to "love1",
+        "sleepy" to "yawn", "sigh" to "sad"
+    )
+
+    fun fallbackOf(name: String): String? = FALLBACK[name]
+
     fun drawableFor(ctx: Context, frame: String): BitmapDrawable? {
-        val bmp = frames[frame] ?: frames["idle"] ?: return null
-        val key = if (frames.containsKey(frame)) frame else "idle"
+        var k = frame
+        var n = 0
+        while (!frames.containsKey(k) && n++ < 8) k = FALLBACK[k] ?: "idle"
+        val bmp = frames[k] ?: frames["idle"] ?: return null
+        val key = if (frames.containsKey(k)) k else "idle"
         return drawables.getOrPut(key) { BitmapDrawable(ctx.resources, bmp).apply { isFilterBitmap = false } }
     }
 
@@ -103,7 +122,7 @@ object ModelPack {
 
     /** @return null — успех, иначе текст ошибки для пользователя. */
     fun install(ctx: Context, json: String): String? {
-        if (json.length > 6_000_000) return "Файл слишком большой (максимум ~6 МБ)."
+        if (json.length > 64_000_000) return "Файл слишком большой (больше 64 МБ)."
         return try {
             val parsed = parse(json)
             file(ctx).writeText(json)
@@ -111,7 +130,7 @@ object ModelPack {
             setActive(ctx, saveToLibrary(ctx, json, parsed.name ?: "Модель"))
             null
         } catch (e: IllegalArgumentException) { e.message ?: "Неверный формат модели." }
-        catch (e: Exception) { "Не удалось прочитать файл: ${e.message?.take(80)}" }
+        catch (e: Throwable) { "Не удалось прочитать файл: ${e.message?.take(80)}" }
     }
 
     fun exportLibrary(ctx: Context): JSONObject {
@@ -137,11 +156,11 @@ object ModelPack {
         swap(Parsed(null, emptyMap(), emptyMap()))
     }
 
-    class Parsed(val name: String?, val frames: Map<String, Bitmap>, val anims: Map<String, MikuAnimator.Anim>)
+    class Parsed(val name: String?, val frames: Map<String, Bitmap>, val anims: Map<String, MikuAnimator.Anim>, val aliases: Map<String, String> = emptyMap())
 
     private fun swap(p: Parsed) {
         drawables.clear()
-        name = p.name; frames = p.frames; anims = p.anims
+        name = p.name; frames = p.frames; anims = p.anims; aliases = p.aliases
         version++
     }
 
@@ -149,8 +168,8 @@ object ModelPack {
         val root = try { JSONObject(json) } catch (_: Exception) { throw IllegalArgumentException("Это не JSON-файл.") }
         if (root.optString("format") != "miku-model") throw IllegalArgumentException("Нет поля \"format\": \"miku-model\".")
         val fr = root.optJSONObject("frames") ?: throw IllegalArgumentException("Нет блока \"frames\".")
-        if (fr.length() > 150) throw IllegalArgumentException("Слишком много кадров (максимум 150).")
-        val scale = root.optInt("scale", 8).coerceIn(1, 16)
+        if (fr.length() > 5000) throw IllegalArgumentException("Слишком много кадров (больше 5000).")
+        val scale = root.optInt("scale", 8).coerceIn(1, 64)
         val pal = HashMap<Char, Int>()
         root.optJSONObject("palette")?.let { pj ->
             for (k in pj.keys()) if (k.length == 1) try { pal[k[0]] = Color.parseColor(pj.getString(k)) } catch (_: Exception) {
@@ -164,14 +183,14 @@ object ModelPack {
                 v is JSONObject && v.has("png") -> {
                     val bytes = try { Base64.decode(v.getString("png").substringAfter("base64,"), Base64.DEFAULT) } catch (_: Exception) { throw IllegalArgumentException("Кадр «$key»: плохой base64.") }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
-                        if (it.width > 1024 || it.height > 1024) throw IllegalArgumentException("Кадр «$key» больше 1024 px.")
+                        if (it.width > 4096 || it.height > 4096) throw IllegalArgumentException("Кадр «$key» больше 4096 px.")
                     } ?: throw IllegalArgumentException("Кадр «$key»: не удалось прочитать PNG.")
                 }
                 v is org.json.JSONArray -> {
                     val h = v.length()
-                    if (h == 0 || h > 128) throw IllegalArgumentException("Кадр «$key»: высота 1–128 строк.")
+                    if (h == 0 || h > 512) throw IllegalArgumentException("Кадр «$key»: высота 1–512 строк.")
                     val w = v.getString(0).length
-                    if (w == 0 || w > 128) throw IllegalArgumentException("Кадр «$key»: ширина 1–128.")
+                    if (w == 0 || w > 512) throw IllegalArgumentException("Кадр «$key»: ширина 1–512.")
                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                     for (y in 0 until h) {
                         val row = v.getString(y)
@@ -194,7 +213,7 @@ object ModelPack {
                 val list = ArrayList<MikuAnimator.Fr>()
                 for (i in 0 until fa.length()) {
                     val e = fa.getJSONArray(i)
-                    list.add(MikuAnimator.Fr(e.getString(0), e.optLong(1, 300L).coerceIn(30L, 5000L)))
+                    list.add(MikuAnimator.Fr(e.getString(0), e.optLong(1, 300L).coerceIn(10L, 120000L)))
                 }
                 if (list.isEmpty()) continue
                 val m = a.optJSONObject("motion") ?: JSONObject()
@@ -204,7 +223,7 @@ object ModelPack {
                 val hopHz = m.optDouble("hopHz", 1.0).toFloat(); val squash = m.optDouble("squash", 0.0).toFloat()
                 val tilt = m.optDouble("tilt", 0.0).toFloat()
                 val two = 2f * PI.toFloat()
-                anims[id] = MikuAnimator.Anim(id, list, a.optBoolean("loop", true), a.optDouble("speed", 1.0).toFloat().coerceIn(0.2f, 4f)) { t, o ->
+                anims[id] = MikuAnimator.Anim(id, list, a.optBoolean("loop", true), a.optDouble("speed", 1.0).toFloat().coerceIn(0.05f, 10f)) { t, o ->
                     o.dy = -bobY * sin(two * bobHz * t) - hop * abs(sin(PI.toFloat() * hopHz * t))
                     o.rot = rot * sin(two * rotHz * t) + tilt
                     o.dx = swayX * sin(two * rotHz * t)
@@ -212,28 +231,45 @@ object ModelPack {
                 }
             }
         }
-        return Parsed(root.optString("name", "Моя модель").take(40), bitmaps, anims)
+        val aliases = HashMap<String, String>()
+        root.optJSONObject("aliases")?.let { aj -> for (k in aj.keys()) aliases[k] = aj.optString(k) }
+        return Parsed(root.optString("name", "Моя модель").take(80), bitmaps, anims, aliases)
     }
 
     const val AI_PROMPT = """Создай файл модели для приложения Miku AI Помощник: один валидный JSON, без пояснений и без markdown — только JSON.
-Персонаж: <ОПИШИ СВОЕГО ПЕРСОНАЖА>. Стиль: пиксель-арт, 24x24 пикселя на кадр.
+Персонаж: <ОПИШИ СВОЕГО ПЕРСОНАЖА>. Стиль: <пиксель-арт 32x32 / 48x48 / чиби — на выбор>.
 
-Формат:
+ФОРМАТ:
 {
- "format": "miku-model", "version": 1, "name": "Имя",
- "scale": 8,
- "palette": {"1":"#000000","2":"#FFB74D","3":"#FFFFFF"},
- "frames": {
-   "idle": ["........", "...11...", ...],   // КАЖДЫЙ кадр — массив строк одинаковой длины; '.' = прозрачный; символы — ключи палитры
-   "idle2": [...], "blink": [...], "talk1": [...], "talk2": [...], "walk1": [...], "walk2": [...],
-   "happy": [...], "think1": [...], "sleep": [...], "surprised": [...], "sad": [...], "love1": [...], "dance1": [...], "dance2": [...]
- },
- "animations": {
-   "idle":  {"loop": true,  "frames": [["idle",450],["idle2",350]], "motion": {"bobY":1.2,"bobHz":0.5,"squash":0.01}},
-   "walk":  {"loop": true,  "frames": [["walk1",130],["walk2",130]], "motion": {"bobY":2,"bobHz":4,"rotate":3,"rotateHz":2}},
-   "talk":  {"loop": true,  "frames": [["idle",100],["talk1",120],["talk2",120]]},
-   "think": {"loop": true,  "frames": [["think1",500]]}
- }
+ "format": "miku-model", "version": 2, "name": "Имя", "scale": 8,
+ "palette": {"1":"#1B1B2F","2":"#FFB74D","3":"#FFFFFF"},
+ "frames": {"idle": ["...строки..."], "blink": ["..."]},
+ "animations": {"idle": {"loop": true, "speed": 1, "frames": [["idle",450],["idle2",350]], "motion": {"bobY":1.2,"bobHz":0.5,"squash":0.01}}},
+ "aliases": {"excited":"happy","proud":"happy","cry":"sad"}
 }
-Правила: обязателен кадр "idle". Все кадры одного размера (до 64x64). Имена анимаций, которые приложение использует: idle, blink, talk, walk, run, think, happy, hop, cheer, laugh, wave, dance, dance_fast, surprised, held, sleep, yawn, love, pet, shy, wink, sparkle, sad, angry. Если анимации нет — приложение само подвигает кадр "idle". motion (все поля необязательны): bobY, bobHz (покачивание), rotate, rotateHz (наклон), swayX (качание вбок), hop, hopHz (прыжки), squash (сжатие), tilt (постоянный наклон). Нарисуй минимум 10 кадров."""
+Кадр — массив строк одной длины: '.' — прозрачный пиксель, остальные символы — ключи палитры. Либо {"png":"data:image/png;base64,..."} для готовой картинки. Размер кадров любой (хоть 16x16, хоть 256x256), но ВСЕ кадры одного размера, ноги у нижнего края по центру. Ограничений на число кадров, размеры и число анимаций нет — рисуй столько, сколько нужно, но держи файл компактным.
+
+КАДРЫ (обязателен только idle; чем больше нарисуешь, тем живее персонаж; недостающие приложение заменяет ближайшими):
+покой: idle, idle2, idle3, blink, look_l, look_r
+речь: talk1, talk2, talk3
+ходьба: walk1, walk2, walk3, walk4
+радость: happy, happy2, excited, laugh1, laugh2, giggle, cheer1, cheer2, proud, sparkle, wink
+нежность: love1, love2, hug, shy
+грусть: sad, sad2, cry
+злость: angry, annoyed
+удивление и страх: surprised, surprised2, scared, dizzy, confused
+мысли и скука: think1, think2, think3, bored
+сон: sleep, sleep2, sleep3, yawn, sleepy
+жесты: wave1, wave2, wave3, dance1, dance2, dance3, dance4, held
+
+АНИМАЦИИ, которые вызывает приложение (id): idle, blink, look, talk, walk, run, think, happy, excited, proud, hop, cheer, laugh, giggle, clap, wave, dance, dance_fast, surprised, scared, dizzy, confused, held, land, spin, poke, nod, shake_no, bow, wiggle, peek, stretch, sleep, sleepy, yawn, bored, sigh, sad, cry, angry, annoyed, love, hug, pet, shy, wink, sparkle.
+Если анимации с таким id нет, приложение берёт встроенную и показывает в ней твои кадры. Описывай animations только там, где персонаж должен двигаться по-особому.
+Анимация: {"loop": true|false, "speed": 1, "frames": [["имя_кадра", миллисекунды], ...], "motion": {...}}
+motion (всё необязательно): bobY (px вверх-вниз), bobHz, rotate (градусы), rotateHz, swayX (px вбок), hop (px прыжка), hopHz, squash (0..0.15), tilt (постоянный наклон).
+aliases: {"эмоция":"другая_анимация"} — для эмоций, которые не рисовал (например "excited":"happy", "scared":"surprised").
+
+КОГДА КАКАЯ РЕАКЦИЯ: тап — poke или hop; серия тапов — annoyed, затем dizzy, затем angry; долгое удержание — hug; быстрый бросок — spin; тряска телефона — dizzy; наушники — dance; подключение зарядки — sparkle; отключение — sigh; утро — stretch; успех задачи — proud; неудача — cry; ответ с эмоцией — одноимённая анимация.
+
+КАЧЕСТВО: один стиль и одна палитра во всех кадрах; контур одного цвета; эмоции передавай глазами, бровями и ртом, а не перерисовкой всей фигуры; соседние кадры одной анимации отличаются на 1–3 детали, чтобы движение было плавным; лицо симметрично; положение ног не меняется между кадрами одного действия.
+Верни только JSON."""
 }

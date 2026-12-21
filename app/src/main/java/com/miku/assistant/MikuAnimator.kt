@@ -138,7 +138,13 @@ class MikuAnimator(private val view: ImageView) {
             if (ModelPack.active) {
                 ModelPack.drawableFor(view.context, nm)?.let { view.setImageDrawable(it) }
             } else {
-                val resId = resCache.getOrPut(nm) { view.resources.getIdentifier("miku_$nm", "drawable", view.context.packageName) }
+                val resId = resCache.getOrPut(nm) {
+                    var k = nm
+                    var r = view.resources.getIdentifier("miku_$k", "drawable", view.context.packageName)
+                    var n = 0
+                    while (r == 0 && n++ < 8) { k = ModelPack.fallbackOf(k) ?: "idle"; r = view.resources.getIdentifier("miku_$k", "drawable", view.context.packageName) }
+                    r
+                }
                 if (resId != 0) view.setImageResource(resId)
             }
         }
@@ -166,11 +172,12 @@ class MikuAnimator(private val view: ImageView) {
     object Registry {
         private val map = HashMap<String, Anim>()
         fun isLoop(id: String) = get(id).loop
-        fun get(id: String): Anim = ModelPack.anims[id] ?: map[id] ?: map["idle"]!!
+        fun get(id: String): Anim = ModelPack.anims[id] ?: ModelPack.aliases[id]?.let { ModelPack.anims[it] ?: map[it] } ?: map[id] ?: map["idle"]!!
         val ids: List<String> get() = map.keys.sorted()
         private fun fr(vararg p: Pair<String, Int>) = p.map { Fr(it.first, it.second.toLong()) }
         private fun s(t: Float, hz: Float, ph: Float = 0f) = sin(2f * PI.toFloat() * hz * t + ph)
         private fun reg(a: Anim) { map[a.id] = a }
+        private fun pr(t: Float, d: Float) = (t / d).coerceIn(0f, 1f)
 
         init {
             reg(Anim("idle", fr("idle" to 420, "idle2" to 320, "idle" to 420, "idle3" to 320)) { t, o ->
@@ -250,6 +257,69 @@ class MikuAnimator(private val view: ImageView) {
             })
             reg(Anim("angry", fr("angry" to 150, "idle" to 90)) { t, o ->
                 o.dx = s(t, 9f) * 2f; o.sy = 1f + 0.03f * s(t, 4.5f)
+            })
+            reg(Anim("excited", fr("excited" to 160, "happy2" to 140, "excited" to 160, "cheer2" to 140)) { t, o ->
+                o.dy = -abs(s(t, 3f)) * 11f; o.rot = s(t, 1.5f) * 6f; o.sy = 1f + 0.06f * s(t, 6f, 1.5f); o.sx = 1f - 0.04f * s(t, 6f, 1.5f)
+            })
+            reg(Anim("proud", fr("proud" to 600, "happy" to 500), loop = false) { t, o ->
+                val k = sin(pr(t, 1.1f) * PI.toFloat()); o.dy = -4f * k; o.sy = 1f + 0.05f * k; o.sx = 1f - 0.02f * k
+            })
+            reg(Anim("sleepy", fr("sleepy" to 700, "yawn" to 1000, "sleepy" to 600), loop = false) { t, o ->
+                val k = sin(pr(t, 2.3f) * PI.toFloat()); o.rot = -4f * k; o.dy = 2f * k; o.sy = 0.98f
+            })
+            reg(Anim("confused", fr("confused" to 450, "think2" to 450, "confused" to 450), loop = false) { t, o ->
+                o.rot = s(t, 1.4f) * 6f; o.dx = s(t, 0.7f) * 2f
+            })
+            reg(Anim("scared", fr("scared" to 90, "surprised" to 90)) { t, o ->
+                o.dx = s(t, 14f) * 2.5f; o.sy = 1.06f; o.sx = 0.96f
+            })
+            reg(Anim("annoyed", fr("annoyed" to 300, "angry" to 200, "annoyed" to 300), loop = false) { t, o ->
+                o.dx = s(t, 7f) * 1.5f; o.sy = 1f + 0.03f * s(t, 3f)
+            })
+            reg(Anim("dizzy", fr("dizzy" to 220, "surprised2" to 220, "dizzy" to 220, "surprised2" to 220, "dizzy" to 220, "surprised2" to 220), loop = false) { t, o ->
+                o.rot = s(t, 2.2f) * 14f; o.dx = s(t, 1.1f) * 5f; o.dy = abs(s(t, 1.1f)) * -2f
+            })
+            reg(Anim("bored", fr("bored" to 900, "look_l" to 600, "bored" to 900, "look_r" to 600), loop = false) { t, o ->
+                o.rot = s(t, 0.3f) * 3f; o.dy = 1.5f
+            })
+            reg(Anim("nod", fr("idle" to 140, "happy" to 160, "idle" to 140, "happy" to 160), loop = false) { t, o ->
+                val k = abs(s(t, 1.7f)); o.dy = 3f * k; o.sy = 1f - 0.05f * k
+            })
+            reg(Anim("shake_no", fr("idle" to 100, "annoyed" to 120, "idle" to 100, "annoyed" to 120, "idle" to 100), loop = false) { t, o ->
+                o.dx = s(t, 4.5f) * 5f; o.rot = s(t, 4.5f) * 7f
+            })
+            reg(Anim("spin", fr("surprised" to 350, "happy2" to 350), loop = false) { t, o ->
+                val p = pr(t, 0.7f); o.sx = kotlin.math.cos(2f * PI.toFloat() * p); o.dy = -sin(p * PI.toFloat()) * 14f
+            })
+            reg(Anim("bow", fr("shy" to 400, "idle" to 300), loop = false) { t, o ->
+                val k = sin(pr(t, 0.7f) * PI.toFloat()); o.rot = 12f * k; o.dy = 2f * k
+            })
+            reg(Anim("clap", fr("happy" to 140, "happy2" to 140)) { t, o ->
+                o.sy = 1f + 0.05f * abs(s(t, 5f)); o.dy = -abs(s(t, 3.5f)) * 3f
+            })
+            reg(Anim("giggle", fr("giggle" to 120, "laugh2" to 120, "giggle" to 120, "laugh2" to 120, "giggle" to 120, "idle" to 120), loop = false) { t, o ->
+                o.dy = s(t, 6f) * -2.5f; o.rot = s(t, 8f) * 2.5f
+            })
+            reg(Anim("cry", fr("cry" to 400, "sad2" to 400)) { t, o ->
+                o.dy = 2f; o.dx = s(t, 8f) * 0.8f; o.sy = 0.96f
+            })
+            reg(Anim("hug", fr("hug" to 500, "love2" to 400, "hug" to 500), loop = false) { t, o ->
+                val k = sin(pr(t, 1.4f) * PI.toFloat()); o.sx = 1f + 0.08f * k; o.sy = 1f + 0.04f * k; o.dy = -2f * k
+            })
+            reg(Anim("stretch", fr("idle" to 200, "yawn" to 700, "happy" to 250), loop = false) { t, o ->
+                val k = sin(pr(t, 1.15f) * PI.toFloat()); o.sy = 1f + 0.12f * k; o.sx = 1f - 0.06f * k
+            })
+            reg(Anim("peek", fr("look_l" to 500, "look_r" to 500, "surprised" to 300), loop = false) { t, o ->
+                o.dx = s(t, 0.8f) * 3f; o.rot = s(t, 0.8f) * 3f
+            })
+            reg(Anim("sigh", fr("sad" to 500, "sad2" to 500, "idle" to 250), loop = false) { t, o ->
+                val k = sin(pr(t, 1.25f) * PI.toFloat()); o.sy = 1f - 0.04f * k; o.dy = 2.5f * k
+            })
+            reg(Anim("wiggle", fr("happy" to 120, "happy2" to 120, "happy" to 120, "happy2" to 120), loop = false) { t, o ->
+                val d = 1f - pr(t, 0.5f); o.rot = s(t, 6f) * 8f * d; o.dx = s(t, 6f) * 3f * d
+            })
+            reg(Anim("poke", fr("surprised" to 120, "idle" to 160), loop = false) { t, o ->
+                val k = sin(pr(t, 0.28f) * PI.toFloat()); o.sx = 1f + 0.12f * k; o.sy = 1f - 0.12f * k
             })
             reg(Anim("land", fr("surprised2" to 120, "idle" to 160), loop = false) { t, o ->
                 val p = (t / 0.28f).coerceIn(0f, 1f)

@@ -49,7 +49,10 @@ class AssistantAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         val pl = pkg.lowercase()
-        if (listOf("systemui", "screenshot", "screenrecord", "smartcapture").any { it in pl }) {
+        val dedicated = listOf("screenshot", "screenrecord", "smartcapture").any { it in pl }
+        val cls = event.className?.toString().orEmpty().lowercase()
+        val sysShot = "systemui" in pl && (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED || "screenshot" in cls || "screenrecord" in cls)
+        if (dedicated || sysShot) {
             val txt = event.text.joinToString(" ")
             if (txt.isNotBlank()) NotifStore.classify(txt)?.let { NotifStore.fireSystem(it) }
         }
