@@ -1503,16 +1503,16 @@ class FloatingMascotService : Service() {
     private fun noHatch(goal: String) =
         Regex("(?iu)без\\s+(штрих|заштрих)|не\\s+(штрихуй|заштриховывай|используй\\s+штрих)").containsMatchIn(goal)
 
-    private fun dropFill(arr: org.json.JSONArray): org.json.JSONArray {
-        fun walk(x: Any?) {
-            when (x) {
-                is org.json.JSONObject -> { x.remove("fill"); x.remove("angle"); x.remove("cross"); x.keys().asSequence().toList().forEach { walk(x.opt(it)) } }
-                is org.json.JSONArray -> for (i in 0 until x.length()) walk(x.opt(i))
-            }
+    private fun stripFill(x: Any?) {
+        when (x) {
+            is org.json.JSONObject -> { x.remove("fill"); x.remove("angle"); x.remove("cross"); x.keys().asSequence().toList().forEach { stripFill(x.opt(it)) } }
+            is org.json.JSONArray -> for (i in 0 until x.length()) stripFill(x.opt(i))
         }
-        walk(arr)
-        return arr
     }
+
+    private fun dropFill(arr: org.json.JSONArray): org.json.JSONArray = arr.also { stripFill(it) }
+
+    private fun dropFill(obj: org.json.JSONObject): org.json.JSONObject = obj.also { stripFill(it) }
 
     private fun centerOf(s: org.json.JSONObject): org.json.JSONArray? {
         if (s.optString("type") !in setOf("circle", "ellipse", "rect", "polygon", "star", "heart")) return null
