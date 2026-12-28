@@ -39,6 +39,19 @@ class MikuAnimator(private val view: ImageView) {
     private var overlayAnim: Anim? = null
     private var overlayEnd: (() -> Unit)? = null
     private val resCache = HashMap<String, Int>()
+    private val bmpCache = HashMap<String, android.graphics.Bitmap>()
+    private var lastHat: String? = null
+
+    private fun frameBitmap(nm: String): android.graphics.Bitmap? {
+        if (ModelPack.active) return ModelPack.frames[nm] ?: ModelPack.frames["idle"]
+        bmpCache[nm]?.let { return it }
+        var k = nm
+        var r = view.resources.getIdentifier("miku_$k", "drawable", view.context.packageName)
+        var n = 0
+        while (r == 0 && n++ < 8) { k = ModelPack.fallbackOf(k) ?: "idle"; r = view.resources.getIdentifier("miku_$k", "drawable", view.context.packageName) }
+        if (r == 0) return null
+        return android.graphics.BitmapFactory.decodeResource(view.resources, r)?.also { bmpCache[nm] = it }
+    }
     private var seenPack = 0
     private val tf = Tf()
     private val target = Tf()
@@ -132,10 +145,15 @@ class MikuAnimator(private val view: ImageView) {
             acc += a.frames[i].ms / 1000f
             if (tt < acc) { idx = i; break }
         }
+        val hat = MikuCal.hatKind(view.context)
+        if (hat != lastHat) { lastHat = hat; lastFrameIdx = -1 }
         if (idx != lastFrameIdx) {
             lastFrameIdx = idx
             val nm = a.frames[idx].name
-            if (ModelPack.active) {
+            val hatBmp = if (hat != null) frameBitmap(nm) else null
+            if (hatBmp != null) {
+                view.setImageDrawable(Hats.drawable(view.context, nm, hatBmp, hat!!))
+            } else if (ModelPack.active) {
                 ModelPack.drawableFor(view.context, nm)?.let { view.setImageDrawable(it) }
             } else {
                 val resId = resCache.getOrPut(nm) {

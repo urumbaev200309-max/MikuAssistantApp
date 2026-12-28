@@ -131,6 +131,14 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("root_enabled", false)
         set(v) = prefs.edit().putBoolean("root_enabled", v).apply()
 
+    var mascotGender: String
+        get() = prefs.getString("mascot_gender", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("mascot_gender", v).apply()
+
+    var mascotDismissed: Boolean
+        get() = prefs.getBoolean("mascot_dismissed", false)
+        set(v) = prefs.edit().putBoolean("mascot_dismissed", v).apply()
+
     fun wipeAll() { prefs.edit().clear().apply() }
 
     fun getHistory(): List<Pair<String, String>> {

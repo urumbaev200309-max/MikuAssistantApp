@@ -12,7 +12,7 @@ class AssistActivity : Activity() {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "Разрешите Мику окно поверх приложений", Toast.LENGTH_SHORT).show()
             startActivity(Intent(this, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-        } else {
+        } else if (!PrefsManager(this).mascotDismissed) {
             val svc = Intent(this, FloatingMascotService::class.java).apply {
                 putExtra("start_voice", true)
             }

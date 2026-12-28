@@ -67,7 +67,7 @@ class AssistantAccessibilityService : AccessibilityService() {
     private var volTriggered = false
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && PrefsManager(this).volumeButtonSummon) {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && PrefsManager(this).volumeButtonSummon && !PrefsManager(this).mascotDismissed) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
                     if (event.repeatCount == 0) {

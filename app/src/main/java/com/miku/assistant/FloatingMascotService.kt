@@ -47,6 +47,7 @@ class FloatingMascotService : Service() {
     companion object { @Volatile var instance: FloatingMascotService? = null }
     @Volatile private var realtime = false
     private var lastRelCheck = 0L
+    private var lastCalCheck = 0L
     fun demoAnimations() { handler.post { runAnimDemo() } }
     private val basePx by lazy { (84 * resources.displayMetrics.density).toInt() }
     private val miniPx by lazy { (52 * resources.displayMetrics.density).toInt() }
@@ -223,7 +224,6 @@ class FloatingMascotService : Service() {
 
     private fun spontaneousWake() {
         wakeUp()
-        if (speechBubble == null && Math.random() < 0.5) showUndertaleSpeech(listOf("Ой, я немного вздремнула!", "Хм? Я проснулась!", "Потянулась и проснулась!", "Не спится… давай что-нибудь поделаем?").random())
     }
 
     private fun baseAnimId(now: Long = System.currentTimeMillis()): String = when {
@@ -333,6 +333,10 @@ class FloatingMascotService : Service() {
                     lastRelCheck = now
                     if (Relationship.dueFarewell(this@FloatingMascotService)) farewell()
                     else if (speechBubble == null) Relationship.dueWarning(this@FloatingMascotService)?.let { playFun("sad", 3500); showUndertaleSpeech(it) }
+                }
+                if (now - lastCalCheck > 45000L && speechBubble == null) {
+                    lastCalCheck = now
+                    MikuCal.dueGreeting(this@FloatingMascotService)?.let { g -> MikuCal.markGreeted(this@FloatingMascotService, g.key); playFun(g.anim, 4500); showUndertaleSpeech(g.text) }
                 }
                 // моргание
                 if (now >= nextBlinkAt) {
@@ -710,7 +714,8 @@ class FloatingMascotService : Service() {
         miku.react("hop") { updateAnim() }
     }
 
-    private fun showUndertaleSpeech(fullText: String, onComplete: (() -> Unit)? = null, emotion: String = "") {
+    private fun showUndertaleSpeech(rawText: String, onComplete: (() -> Unit)? = null, emotion: String = "") {
+        val fullText = if (Gender.isMale(prefs)) Gender.fix(rawText) else rawText
         val displayText = UndertaleSpeaker.stripTags(fullText).ifBlank { fullText }
         if (emotion.isNotBlank()) emotionAnim(emotion)?.let { playFun(it, 2400) }
         stopTypingFlag.set(false)
@@ -880,7 +885,7 @@ class FloatingMascotService : Service() {
             mk(Ic.MASK, "Эмоции") { dismissPanel(); runAnimDemo() },
             mk(Ic.BELL, "Уведом.") { dismissPanel(); thread { showNotificationDigest(true) } },
             mk(Ic.STOP, "Стоп") { dismissPanel(); stopAll(); showUndertaleSpeech("Остановлено!") },
-            mk(Ic.CLOSE, "Убрать") { dismissPanel(); stopSelf() }
+            mk(Ic.CLOSE, "Убрать") { prefs.mascotDismissed = true; dismissPanel(); stopSelf() }
         )
         val center = mk(Ic.PLAY, "Команда") { dismissPanel(); showCommandBar() }
         val menu = RadialMenu(this, items, center, th.accent, th.accent2, th.heroFill or 0xFF000000.toInt(), modelTitle())
@@ -1325,7 +1330,7 @@ class FloatingMascotService : Service() {
             }
             else -> return
         }
-        showUndertaleSpeech(if (woke) "Ох, проснулась от щелчка! $say" else say)
+        showUndertaleSpeech(say)
     }
 
     private fun appLabel(pkg: String?): String = if (pkg.isNullOrBlank()) "" else try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }

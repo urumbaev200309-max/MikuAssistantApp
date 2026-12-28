@@ -217,6 +217,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(hero)
         root.addView(neonBtn("🪪 Профиль Мику и отношения", pink) { startActivity(Intent(this, ProfileActivity::class.java)) })
+        root.addView(neonBtn("📅 Календарь и праздники", teal) { startActivity(Intent(this, CalendarActivity::class.java)) })
 
         // Статус разрешений (нажми, чтобы исправить)
         root.addView(header("📊 Статус"))
@@ -505,6 +506,11 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
         })
 
+        val genderLabel = { when (pm.mascotGender) { "male" -> "⚧ Пол маскота: мужской"; "female" -> "⚧ Пол маскота: женский"; else -> "⚧ Пол маскота: авто (по модели)" } }
+        root.addView(neonBtn(genderLabel(), pink) { b ->
+            pm.mascotGender = when (pm.mascotGender) { "auto" -> "male"; "male" -> "female"; else -> "auto" }
+            b.text = genderLabel()
+        })
         root.addView(header("☁ Сохранение Мику"))
         val lessonsStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { lessonsStatus.text = "Обучение: ${Lessons.stats(this)}" }
@@ -582,10 +588,12 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Сначала выдайте разрешение поверх окон", Toast.LENGTH_SHORT).show()
                 return@neonBtn
             }
+            PrefsManager(this).mascotDismissed = false
             startForegroundService(Intent(this, FloatingMascotService::class.java))
             finish()
         })
         root.addView(neonBtn("🌙 Убрать Мику (остановить сервис)", Color.GRAY) {
+            PrefsManager(this).mascotDismissed = true
             stopService(Intent(this, FloatingMascotService::class.java))
         })
 

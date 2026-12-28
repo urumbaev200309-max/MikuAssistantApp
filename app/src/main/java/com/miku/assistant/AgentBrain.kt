@@ -77,7 +77,7 @@ object AgentBrain {
         val key = prefs.apiKey.trim()
         if (key.isBlank()) return null
         val prompt = """
-            ${prefs.personality}
+            ${Gender.persona(prefs)}
             Ты сейчас видишь экран телефона (элементы: ${screenJson.take(1200)}).
             Скажи ОДНУ короткую, живую и любопытную фразу или вопрос (до 15 слов) о том, что происходит на экране. Без JSON, просто текст.
         """.trimIndent()
@@ -96,7 +96,7 @@ object AgentBrain {
         if (prefs.apiKey.isBlank() || !prefs.notifAI) return local
         val list = items.takeLast(20).joinToString("\n") { "- ${it.app}: ${it.title} — ${it.text}" }
         val prompt = """
-            ${prefs.personality}
+            ${Gender.persona(prefs)}
             Пока экран телефона был выключен, пришли уведомления:
             $list
             Перескажи по-русски коротко и живо (до 4 коротких предложений): сначала самое важное (люди, звонки, доставка, банк, работа), похожее и рекламу объедини. Без JSON, без списков.
@@ -118,7 +118,7 @@ object AgentBrain {
         val key = prefs.apiKey.trim()
         if (key.isBlank()) return "Укажи API-ключ в настройках!"
         val prompt = """
-            ${prefs.personality}
+            ${Gender.persona(prefs)}
             Пользователь попросил посмотреть через камеру телефона. Запрос: "$userQuestion".
             Опиши живо, точно и дружелюбно по-русски, что ты видишь на фото с камеры (2-3 предложения, без JSON).
         """.trimIndent()
@@ -167,7 +167,7 @@ object AgentBrain {
         val chessRule = if (Modules.isOn(prefs, "chess")) "ВАЖНО (шахматы): ты играешь слабо и подставляешь фигуры, поэтому САМА ХОДЫ НЕ ВЫБИРАЙ. Любой шахматный ход — только через action=\"engine\" (target=\"chess\", text=FEN). Не делай tap_seq/drag, пока в истории шагов нет «ЛУЧШИЙ ХОД STOCKFISH» для текущей позиции; такие шаги будут отклонены. Поле reply при вызове engine оставляй пустым. Твоя сторона — цвет фигур у НИЖНЕГО края доски. В FEN ходящую сторону ставь по факту (последний ход соперника подсвечен на доске). Если очередь соперника — engine НЕ вызывай, сделай wait (amount=3000) и снова смотри скриншот. Получила ход — сразу выполни его нажатиями, не вызывай engine повторно." else ""
 
         val systemPrompt = """
-            ${prefs.personality}
+            ${Gender.persona(prefs)}
             $modeNote
             ${Modules.activePrompt(prefs)}
             $chessRule

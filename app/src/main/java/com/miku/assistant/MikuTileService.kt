@@ -12,6 +12,7 @@ class MikuTileService : TileService() {
             Toast.makeText(this, "Разрешите окно поверх приложений в Мику", Toast.LENGTH_SHORT).show()
             return
         }
+        PrefsManager(this).mascotDismissed = false
         val svc = Intent(this, FloatingMascotService::class.java).apply {
             putExtra("start_voice", true)
         }

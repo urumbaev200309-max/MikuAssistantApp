@@ -22,6 +22,7 @@ object ModelPack {
     @Volatile var frames: Map<String, Bitmap> = emptyMap()
     @Volatile var anims: Map<String, MikuAnimator.Anim> = emptyMap()
     @Volatile var aliases: Map<String, String> = emptyMap()
+    @Volatile var gender: String = ""
     private val drawables = HashMap<String, BitmapDrawable>()
     val active: Boolean get() = frames.containsKey("idle")
 
@@ -156,11 +157,11 @@ object ModelPack {
         swap(Parsed(null, emptyMap(), emptyMap()))
     }
 
-    class Parsed(val name: String?, val frames: Map<String, Bitmap>, val anims: Map<String, MikuAnimator.Anim>, val aliases: Map<String, String> = emptyMap())
+    class Parsed(val name: String?, val frames: Map<String, Bitmap>, val anims: Map<String, MikuAnimator.Anim>, val aliases: Map<String, String> = emptyMap(), val gender: String = "")
 
     private fun swap(p: Parsed) {
         drawables.clear()
-        name = p.name; frames = p.frames; anims = p.anims; aliases = p.aliases
+        name = p.name; frames = p.frames; anims = p.anims; aliases = p.aliases; gender = p.gender
         version++
     }
 
@@ -233,7 +234,12 @@ object ModelPack {
         }
         val aliases = HashMap<String, String>()
         root.optJSONObject("aliases")?.let { aj -> for (k in aj.keys()) aliases[k] = aj.optString(k) }
-        return Parsed(root.optString("name", "Моя модель").take(80), bitmaps, anims, aliases)
+        val gender = when (root.optString("gender").lowercase().trim()) {
+            "male", "m", "муж", "мужской", "он" -> "male"
+            "female", "f", "жен", "женский", "она" -> "female"
+            else -> ""
+        }
+        return Parsed(root.optString("name", "Моя модель").take(80), bitmaps, anims, aliases, gender)
     }
 
     const val AI_PROMPT = """Создай файл модели для приложения Miku AI Помощник: один валидный JSON, без пояснений и без markdown — только JSON.
@@ -241,13 +247,15 @@ object ModelPack {
 
 ФОРМАТ:
 {
- "format": "miku-model", "version": 2, "name": "Имя", "scale": 8,
+ "format": "miku-model", "version": 2, "name": "Имя", "gender": "female", "scale": 8,
  "palette": {"1":"#1B1B2F","2":"#FFB74D","3":"#FFFFFF"},
  "frames": {"idle": ["...строки..."], "blink": ["..."]},
  "animations": {"idle": {"loop": true, "speed": 1, "frames": [["idle",450],["idle2",350]], "motion": {"bobY":1.2,"bobHz":0.5,"squash":0.01}}},
  "aliases": {"excited":"happy","proud":"happy","cry":"sad"}
 }
 Кадр — массив строк одной длины: '.' — прозрачный пиксель, остальные символы — ключи палитры. Либо {"png":"data:image/png;base64,..."} для готовой картинки. Размер кадров любой (хоть 16x16, хоть 256x256), но ВСЕ кадры одного размера, ноги у нижнего края по центру. Ограничений на число кадров, размеры и число анимаций нет — рисуй столько, сколько нужно, но держи файл компактным.
+
+gender — пол персонажа (male или female): по нему приложение говорит о себе в мужском или женском роде.
 
 КАДРЫ (обязателен только idle; чем больше нарисуешь, тем живее персонаж; недостающие приложение заменяет ближайшими):
 покой: idle, idle2, idle3, blink, look_l, look_r

@@ -53,6 +53,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <activity android:name=".CalendarActivity" android:exported="false" android:label="Календарь Мику" />
         <activity android:name=".ProfileActivity" android:exported="false" android:label="Профиль Мику" />
 
         <service
