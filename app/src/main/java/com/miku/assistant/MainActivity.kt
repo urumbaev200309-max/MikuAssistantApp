@@ -124,7 +124,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Запомнить") { _, _ ->
                 if (rule.text.toString().trim().length < 8) { Toast.makeText(this, "Правило слишком короткое", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
                 Lessons.teach(this, app.text.toString().trim(), rule.text.toString())
-                Toast.makeText(this, "Запомнила 🎓", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Запомнила ", Toast.LENGTH_SHORT).show()
                 refreshers.forEach { it() }
             }.setNegativeButton("Отмена", null).show()
     }
@@ -134,8 +134,8 @@ class MainActivity : AppCompatActivity() {
     private fun neonBox(fill: Int, stroke: Int, radius: Float = 28f): GradientDrawable {
         return GradientDrawable().apply {
             setColor(fill)
-            setStroke(3, stroke)
-            cornerRadius = radius
+            setStroke(2, stroke)
+            cornerRadius = minOf(radius * 0.55f, 40f)
         }
     }
 
@@ -150,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             val lock = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(60, 60, 60, 60)
                 setBackgroundColor(Color.parseColor("#14181A"))
-                addView(TextView(this@MainActivity).apply { text = "💔"; textSize = 64f; gravity = Gravity.CENTER })
+                addView(TextView(this@MainActivity).apply { text = ""; textSize = 8f; gravity = Gravity.CENTER })
                 addView(TextView(this@MainActivity).apply { text = "Мику ушла.\nОна предупреждала целую неделю и больше не вернётся."; setTextColor(Color.WHITE); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 24) })
                 addView(Button(this@MainActivity).apply { text = "Удалить приложение"; isAllCaps = false
                     setOnClickListener { try { startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))) } catch (_: Exception) {} } })
@@ -164,25 +164,22 @@ class MainActivity : AppCompatActivity() {
         val teal = th.accent
         val pink = th.accent2
 
-        val scroll = ScrollView(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(th.bg0, th.bg1, th.bg2)
-            )
-        }
+        window.statusBarColor = th.bg0
+        window.navigationBarColor = th.cardFill
+        val dens = resources.displayMetrics.density
+        val scroll = ScrollView(this).apply { setBackgroundColor(th.bg0); isVerticalScrollBarEnabled = false }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 48, 40, 300)
+            setPadding((20 * dens).toInt(), (28 * dens).toInt(), (20 * dens).toInt(), (96 * dens).toInt())
         }
 
         fun header(txt: String): TextView = TextView(this).apply {
-            text = txt
-            setTextColor(th.inkDark)
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(4, 36, 0, 10)
-            compoundDrawablePadding = 16
-            setCompoundDrawablesRelativeWithIntrinsicBounds(GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(teal, pink)).apply { setSize(9, 44); cornerRadius = 6f }, null, null, null)
+            text = txt.replaceFirst(Regex("^[^\\p{L}\\p{N}]+\\s*"), "")
+            setTextColor(th.accent)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0.03f
+            setPadding((2 * dens).toInt(), (30 * dens).toInt(), 0, (6 * dens).toInt())
         }
 
         fun styledInput(hintText: String, value: String): EditText = EditText(this).apply {
@@ -194,18 +191,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(24, 20, 24, 20)
         }
 
-        fun neonBtn(txt: String, borderColor: Int, onClick: (FxButton) -> Unit): FxButton {
-            return FxButton.make(this, txt, borderColor, Ui.tint(borderColor, borderColor == pink), false, true, onClick).apply {
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 14, 0, 0) }
-            }
+        fun neonBtn(txt: String, borderColor: Int, primary: Boolean = false, onClick: (FxButton) -> Unit): FxButton {
+            val b = if (primary) FxButton.makePrimary(this, txt, borderColor, onClick) else FxButton.make(this, txt, borderColor, Ui.tint(borderColor, false), false, true, onClick)
+            return b.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, (8 * dens).toInt(), 0, 0) } }
         }
 
         val heroImg = ImageView(this).apply { setImageResource(R.drawable.miku_idle); scaleType = ImageView.ScaleType.FIT_CENTER }
         heroAnim = MikuAnimator(heroImg).also { it.minFrameMs = 33L }
         val heroText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(this@MainActivity).apply { text = if (ModelPack.active) (ModelPack.name ?: "Miku") + " Assistant" else "Miku Assistant 5.0"; setTextColor(Color.WHITE); textSize = 22f; typeface = Typeface.DEFAULT_BOLD })
-            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(Ui.lighten(th.accent, 0.7f)); textSize = 12.5f; setPadding(0, 6, 0, 0) })
+            addView(TextView(this@MainActivity).apply { text = if (ModelPack.active) (ModelPack.name ?: "Miku") + "Assistant" else "Miku Assistant 5.0"; setTextColor(th.inkDark); textSize = 21f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
+            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(th.inkMid); textSize = 13f; setPadding(0, 6, 0, 0) })
         }
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -216,14 +212,14 @@ class MainActivity : AppCompatActivity() {
             addView(heroText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 20 })
         }
         root.addView(hero)
-        root.addView(neonBtn("🪪 Профиль Мику и отношения", pink) { startActivity(Intent(this, ProfileActivity::class.java)) })
-        root.addView(neonBtn("📅 Календарь и праздники", teal) { startActivity(Intent(this, CalendarActivity::class.java)) })
+        root.addView(neonBtn("Профиль Мику и отношения", teal) { startActivity(Intent(this, ProfileActivity::class.java)) })
+        root.addView(neonBtn("Календарь и праздники", teal) { startActivity(Intent(this, CalendarActivity::class.java)) })
 
         // Статус разрешений (нажми, чтобы исправить)
-        root.addView(header("📊 Статус"))
+        root.addView(header("Статус"))
         fun statusBtn(label: String, ok: () -> Boolean, fix: () -> Unit) {
             val b = neonBtn(label, teal) { fix() }
-            refreshers.add { b.text = (if (ok()) "✅ " else "⚠️ ") + label + (if (ok()) "" else " — нажми, чтобы включить") }
+            refreshers.add { b.text = (if (ok()) "✅ " else "⚠️ ") + label + (if (ok()) "" else "— нажми, чтобы включить") }
             root.addView(b)
         }
         statusBtn("Поверх окон", { Settings.canDrawOverlays(this) }) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
@@ -243,14 +239,14 @@ class MainActivity : AppCompatActivity() {
         lateinit var provBtn: FxButton
         fun applyProfileToInputs(pr: KeyProfile) {
             curProv = Providers.byId(pr.provider)
-            provBtn.text = "🔌 Провайдер: ${curProv.label}"
+            provBtn.text = "Провайдер: ${curProv.label}"
             urlInput.setText(pr.url); modelInput.setText(pr.model); keyInput.setText(pr.key); syncUrl()
         }
         fun refreshProfiles() {
             profBox.removeAllViews()
             for (pr in pm.keyProfiles()) {
                 val active = pr.key == pm.apiKey && pr.provider == pm.provider
-                val btn = FxButton.make(this, (if (active) "✅ " else "🔑 ") + pr.name + " · " + Providers.byId(pr.provider).label,
+                val btn = FxButton.make(this, (if (active) "✅ " else "") + pr.name + "· " + Providers.byId(pr.provider).label,
                     if (active) pink else teal, Ui.tint(if (active) pink else teal, active), true, false) {
                     pm.activateProfile(pr); applyProfileToInputs(pr); refreshProfiles()
                     Toast.makeText(this, "Включён профиль «${pr.name}»", Toast.LENGTH_SHORT).show()
@@ -265,11 +261,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        provBtn = neonBtn("🔌 Провайдер: ${curProv.label}", teal) {
+        provBtn = neonBtn("Провайдер: ${curProv.label}", teal) {
             AlertDialog.Builder(this).setTitle("Выбери провайдера")
                 .setItems(Providers.all.map { it.label }.toTypedArray()) { _, i ->
                     curProv = Providers.all[i]; pm.provider = curProv.id
-                    provBtn.text = "🔌 Провайдер: ${curProv.label}"
+                    provBtn.text = "Провайдер: ${curProv.label}"
                     modelInput.setText(curProv.model); syncUrl()
                 }.show()
         }
@@ -284,13 +280,13 @@ class MainActivity : AppCompatActivity() {
             pm.modelName = modelInput.text.toString().trim()
             pm.apiKey = keyInput.text.toString().trim()
         }
-        root.addView(neonBtn("💾 Сохранить API-настройки", pink) { saveCurrent(); refreshProfiles(); Toast.makeText(this, "API сохранён", Toast.LENGTH_SHORT).show() })
-        root.addView(header("🔑 Профили ключей"))
+        root.addView(neonBtn("Сохранить API-настройки", pink) { saveCurrent(); refreshProfiles(); Toast.makeText(this, "API сохранён", Toast.LENGTH_SHORT).show() })
+        root.addView(header("Профили ключей"))
         root.addView(profNameInput)
-        root.addView(neonBtn("➕ Сохранить как новый профиль", teal) {
+        root.addView(neonBtn("Сохранить как новый профиль", teal) {
             saveCurrent()
             val key = pm.apiKey
-            val name = profNameInput.text.toString().trim().ifBlank { curProv.label + " …" + key.takeLast(4) }
+            val name = profNameInput.text.toString().trim().ifBlank { curProv.label + "…" + key.takeLast(4) }
             pm.saveProfile(KeyProfile(name, curProv.id, key, pm.customUrl, pm.modelName))
             profNameInput.setText(""); refreshProfiles()
             Toast.makeText(this, "Профиль «$name» сохранён", Toast.LENGTH_SHORT).show()
@@ -305,12 +301,12 @@ class MainActivity : AppCompatActivity() {
         val notesInput = styledInput("Ваши предпочтения / заметки", pm.userNotes)
         root.addView(persInput)
         root.addView(notesInput)
-        root.addView(neonBtn("💾 Сохранить характер и память", teal) {
+        root.addView(neonBtn("Сохранить характер и память", teal) {
             pm.personality = persInput.text.toString().trim()
             pm.userNotes = notesInput.text.toString().trim()
             Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
         })
-        root.addView(neonBtn("🗑 Очистить историю диалога", pink) {
+        root.addView(neonBtn("Очистить историю диалога", pink) {
             pm.clearHistory()
             Toast.makeText(this, "История очищена", Toast.LENGTH_SHORT).show()
         })
@@ -440,7 +436,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(spdBar)
 
         // Инструменты
-        root.addView(header("🧰 Инструменты"))
+        root.addView(header("Инструменты"))
         val presets = listOf(
             "Весёлая и энергичная чиби-помощница Мику. Отвечает коротко, тепло, с юмором и эмодзи.",
             "Спокойная и внимательная помощница. Говорит чётко и по делу, без лишней болтовни.",
@@ -449,10 +445,10 @@ class MainActivity : AppCompatActivity() {
         )
         val presetNames = listOf("Весёлая", "Деловая", "Нежная", "Саркастичная")
         var prIdx = 0
-        root.addView(neonBtn("🎭 Пресет характера: ${presetNames[0]}", pink) { btn ->
+        root.addView(neonBtn("Пресет характера: ${presetNames[0]}", pink) { btn ->
             prIdx = (prIdx + 1) % presets.size
             persInput.setText(presets[prIdx]); pm.personality = presets[prIdx]
-            btn.text = "🎭 Пресет характера: ${presetNames[prIdx]}"
+            btn.text = "Пресет характера: ${presetNames[prIdx]}"
         })
         val ctxLabel = TextView(this).apply { text = "Память диалога: ${pm.contextTurns} реплик"; setTextColor(th.inkMid); setPadding(4, 16, 0, 0) }
         val ctxBar = SeekBar(this).apply {
@@ -464,12 +460,12 @@ class MainActivity : AppCompatActivity() {
             })
         }
         root.addView(ctxLabel); root.addView(ctxBar)
-        root.addView(neonBtn("🎬 Показать все анимации", teal) {
+        root.addView(neonBtn("Показать все анимации", teal) {
             val svc = FloatingMascotService.instance
             if (svc != null) { svc.demoAnimations(); Toast.makeText(this, "Смотри на Мику!", Toast.LENGTH_SHORT).show() }
             else Toast.makeText(this, "Сначала вызови Мику на экран", Toast.LENGTH_SHORT).show()
         })
-        root.addView(neonBtn("🧠 Что Мику обо мне помнит", teal) {
+        root.addView(neonBtn("Что Мику обо мне помнит", teal) {
             AlertDialog.Builder(this).setTitle("Долгая память")
                 .setMessage(pm.userNotes.ifBlank { "Пока пусто. Мику запоминает факты по ходу разговора." } + "\n\nРеплик в истории диалога: ${pm.getHistory().size}")
                 .setPositiveButton("Ок", null)
@@ -477,15 +473,15 @@ class MainActivity : AppCompatActivity() {
         })
 
         // Своя модель
-        root.addView(header("🎨 Моя модель Мику"))
+        root.addView(header("Моя модель Мику"))
         val modelStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { modelStatus.text = if (ModelPack.active) "Сейчас: «${ModelPack.name}» (${ModelPack.frames.size} кадров)" else "Сейчас: стандартная Мику" }
         root.addView(modelStatus)
-        root.addView(neonBtn("📚 Мои модели (сохранённые)", teal) {
+        root.addView(neonBtn("Мои модели (сохранённые)", teal) {
             val lib = ModelPack.library(this)
             if (lib.isEmpty()) { Toast.makeText(this, "Пока пусто: загрузи .json один раз — он сохранится здесь", Toast.LENGTH_LONG).show(); return@neonBtn }
             val cur = ModelPack.activeId(this)
-            val names = lib.map { (if (it.id == cur) "✅ " else "🎭 ") + it.name }.toTypedArray()
+            val names = lib.map { (if (it.id == cur) "✅ " else "") + it.name }.toTypedArray()
             AlertDialog.Builder(this).setTitle("Выбери модель агента").setItems(names) { _, i ->
                 val err = ModelPack.activate(this, lib[i].id)
                 if (err == null) { Toast.makeText(this, "Теперь это «${lib[i].name}»", Toast.LENGTH_SHORT).show(); recreate() } else Toast.makeText(this, err, Toast.LENGTH_LONG).show()
@@ -495,34 +491,34 @@ class MainActivity : AppCompatActivity() {
                 }.show()
             }.setNegativeButton("Закрыть", null).show()
         })
-        root.addView(neonBtn("📥 Загрузить модель (.json)", pink) { pickModel.launch(arrayOf("application/json", "text/plain", "*/*")) })
-        root.addView(neonBtn("📋 Скопировать промпт для ИИ (Claude и др.)", teal) {
+        root.addView(neonBtn("Загрузить модель (.json)", pink) { pickModel.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("Скопировать промпт для ИИ (Claude и др.)", teal) {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-model-prompt", ModelPack.AI_PROMPT))
             Toast.makeText(this, "Промпт скопирован. Вставь его в чат с ИИ, опиши персонажа и сохрани ответ как .json", Toast.LENGTH_LONG).show()
         })
-        root.addView(neonBtn("💾 Сохранить шаблон модели", teal) { saveTemplate.launch("my_miku_model.json") })
-        root.addView(neonBtn("♻ Вернуть стандартную Мику", Color.GRAY) {
+        root.addView(neonBtn("Сохранить шаблон модели", teal) { saveTemplate.launch("my_miku_model.json") })
+        root.addView(neonBtn("Вернуть стандартную Мику", Color.GRAY) {
             ModelPack.reset(this); recreate()
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()
         })
 
-        val genderLabel = { when (pm.mascotGender) { "male" -> "⚧ Пол маскота: мужской"; "female" -> "⚧ Пол маскота: женский"; else -> "⚧ Пол маскота: авто (по модели)" } }
+        val genderLabel = { when (pm.mascotGender) { "male" -> "Пол маскота: мужской"; "female" -> "Пол маскота: женский"; else -> "Пол маскота: авто (по модели)" } }
         root.addView(neonBtn(genderLabel(), pink) { b ->
             pm.mascotGender = when (pm.mascotGender) { "auto" -> "male"; "male" -> "female"; else -> "auto" }
             b.text = genderLabel()
         })
-        root.addView(header("☁ Сохранение Мику"))
+        root.addView(header("Сохранение Мику"))
         val lessonsStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { lessonsStatus.text = "Обучение: ${Lessons.stats(this)}" }
         root.addView(lessonsStatus)
-        root.addView(neonBtn("🎓 Научить Мику правилу", pink) { teachDialog() })
-        root.addView(neonBtn("🎓 Сохранить обучения в файл", teal) { saveLessons.launch("miku_lessons.json") })
-        root.addView(neonBtn("🎓 Загрузить обучения из файла", pink) { loadLessons.launch(arrayOf("application/json", "text/plain", "*/*")) })
-        root.addView(neonBtn("💾 Сохранить всё в файл", teal) { backupWithKeys = true; saveFull.launch("miku_backup.json") })
-        root.addView(neonBtn("📂 Восстановить всё из файла", pink) { loadFull.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("Научить Мику правилу", pink) { teachDialog() })
+        root.addView(neonBtn("Сохранить обучения в файл", teal) { saveLessons.launch("miku_lessons.json") })
+        root.addView(neonBtn("Загрузить обучения из файла", pink) { loadLessons.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("Сохранить всё в файл", teal) { backupWithKeys = true; saveFull.launch("miku_backup.json") })
+        root.addView(neonBtn("Восстановить всё из файла", pink) { loadFull.launch(arrayOf("application/json", "text/plain", "*/*")) })
 
         // Голос
-        root.addView(header("🎙 Голос Мику"))
+        root.addView(header("Голос Мику"))
         val voiceStatus = TextView(this).apply { setTextColor(th.inkMid); setPadding(4, 0, 0, 4) }
         refreshers.add { voiceStatus.text = when (VoiceEngine.mode) {
             "builtin" -> "Сейчас: встроенный голос Мику (чирпы по буквам + высокий системный голос)"
@@ -534,14 +530,14 @@ class MainActivity : AppCompatActivity() {
             if (demoSpeaker == null) demoSpeaker = UndertaleSpeaker(this)
             Handler(Looper.getMainLooper()).postDelayed({ demoSpeaker?.demo() }, 700)
         })
-        root.addView(neonBtn("📥 Загрузить голос (.json)", teal) { pickVoice.launch(arrayOf("application/json", "text/plain", "*/*")) })
-        root.addView(neonBtn("🎵 Свой звук (wav/mp3/ogg) как голос", teal) { pickVoiceAudio.launch(arrayOf("audio/*")) })
-        root.addView(neonBtn("📋 Промпт для ИИ: создать файл голоса", teal) {
+        root.addView(neonBtn("Загрузить голос (.json)", teal) { pickVoice.launch(arrayOf("application/json", "text/plain", "*/*")) })
+        root.addView(neonBtn("Свой звук (wav/mp3/ogg) как голос", teal) { pickVoiceAudio.launch(arrayOf("audio/*")) })
+        root.addView(neonBtn("Промпт для ИИ: создать файл голоса", teal) {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("miku-voice-prompt", VoiceEngine.AI_PROMPT))
             Toast.makeText(this, "Промпт скопирован. Вставь его в чат с ИИ, опиши голос и сохрани ответ как .json", Toast.LENGTH_LONG).show()
         })
-        root.addView(neonBtn("💾 Сохранить шаблон голоса", teal) { saveVoiceTemplate.launch("my_miku_voice.json") })
-        root.addView(neonBtn("♻ Вернуть голос Мику", Color.GRAY) { VoiceEngine.reset(this); refreshers.forEach { it() }; Toast.makeText(this, "Встроенный голос вернулся", Toast.LENGTH_SHORT).show() })
+        root.addView(neonBtn("Сохранить шаблон голоса", teal) { saveVoiceTemplate.launch("my_miku_voice.json") })
+        root.addView(neonBtn("Вернуть голос Мику", Color.GRAY) { VoiceEngine.reset(this); refreshers.forEach { it() }; Toast.makeText(this, "Встроенный голос вернулся", Toast.LENGTH_SHORT).show() })
 
         // 4. Permissions & Launch
         root.addView(header("4. Разрешения и запуск"))
@@ -570,20 +566,20 @@ class MainActivity : AppCompatActivity() {
             }
         })
         val volSummonCheck = CheckBox(this).apply {
-            text = "🔊 Вызов голосом по удержанию «Громкость −»"
-            setTextColor(Color.parseColor("#07363B"))
+            text = "Вызов голосом по удержанию «Громкость −»"
+            setTextColor(th.inkDark)
             isChecked = pm.volumeButtonSummon
             setOnCheckedChangeListener { _, v -> pm.volumeButtonSummon = v }
         }
         root.addView(volSummonCheck)
-        root.addView(neonBtn("⚡ Вызов по кнопке Питания (Ассистент)", teal) {
+        root.addView(neonBtn("Вызов по кнопке Питания (Ассистент)", teal) {
             try {
                 startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
             } catch (_: Exception) {
                 startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
             }
         })
-        root.addView(neonBtn("✨ ВЫЗВАТЬ МИКУ НА ЭКРАН", pink) {
+        root.addView(neonBtn("Вызвать Мику на экран", teal, true) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Сначала выдайте разрешение поверх окон", Toast.LENGTH_SHORT).show()
                 return@neonBtn
@@ -592,7 +588,7 @@ class MainActivity : AppCompatActivity() {
             startForegroundService(Intent(this, FloatingMascotService::class.java))
             finish()
         })
-        root.addView(neonBtn("🌙 Убрать Мику (остановить сервис)", Color.GRAY) {
+        root.addView(neonBtn("Убрать Мику (остановить сервис)", Color.GRAY) {
             PrefsManager(this).mascotDismissed = true
             stopService(Intent(this, FloatingMascotService::class.java))
         })
@@ -603,20 +599,20 @@ class MainActivity : AppCompatActivity() {
         val shell = android.widget.FrameLayout(this)
         val pages = android.widget.FrameLayout(this)
         pages.addView(scroll)
-        val tabDark = Theme.mix(th.accent, Color.BLACK, 0.8f)
+        val tabDark = th.cardFill
         var modulesPage: View? = null
         fun buildModules() {
             modulesPage?.let { pages.removeView(it) }
             val pg = ModulesUi.build(this, th, PrefsManager(this),
                 { pickModule.launch(arrayOf("application/json", "text/plain", "*/*")) },
                 { buildModules() })
-            pg.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(th.bg0, th.bg1, th.bg2))
+            pg.setBackgroundColor(th.bg0)
             pg.visibility = if (modulesPage?.visibility == View.VISIBLE) View.VISIBLE else View.GONE
             modulesPage = pg; pages.addView(pg, 1)
         }
         modulesRebuild = { buildModules() }
         buildModules()
-        val tabs = TabBar(this, listOf(Ic.GEAR to "Главная", Ic.PLUG to "Модули"), th.accent, th.accent2, tabDark) { i ->
+        val tabs = TabBar(this, listOf(Ic.HOME to "Главная", Ic.GRID to "Модули"), th.accent, th.accent2, tabDark) { i ->
             val show = if (i == 0) scroll else modulesPage!!; val hide = if (i == 0) modulesPage!! else scroll
             hide.animate().alpha(0f).setDuration(120).withEndAction { hide.visibility = View.GONE; hide.alpha = 1f }.start()
             show.alpha = 0f; show.visibility = View.VISIBLE; show.translationX = if (i == 0) -40f else 40f
@@ -624,7 +620,7 @@ class MainActivity : AppCompatActivity() {
         }
         shell.addView(pages, android.widget.FrameLayout.LayoutParams(-1, -1))
         val dd = resources.displayMetrics.density
-        shell.addView(tabs, android.widget.FrameLayout.LayoutParams((240 * dd).toInt(), (64 * dd).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (18 * dd).toInt() })
+        shell.addView(tabs, android.widget.FrameLayout.LayoutParams(-1, (60 * dd).toInt(), Gravity.BOTTOM))
         setContentView(shell)
     }
 }

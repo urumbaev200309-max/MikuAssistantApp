@@ -46,7 +46,7 @@ class ProfileActivity : Activity() {
         val st = Relationship.stateOf(trust)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(36), dp(16), dp(24)) }
         val scroll = ScrollView(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(th.bg0, th.bg1, th.bg2))
+            setBackgroundColor(th.bg0)
             addView(root)
         }
         fun tv(t: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
@@ -61,7 +61,7 @@ class ProfileActivity : Activity() {
         }
 
         // шапка
-        val back = Button(this).apply { text = "← Назад"; setTextColor(Color.WHITE); isAllCaps = false; Ui.pressFx(this, th.accent, th.cardFill, th.accent, 40f); setOnClickListener { finish() } }
+        val back = Button(this).apply { text = "Назад"; setTextColor(Color.WHITE); isAllCaps = false; Ui.pressFx(this, th.accent, th.cardFill, th.accent, 40f); setOnClickListener { finish() } }
         root.addView(back, LinearLayout.LayoutParams(-2, -2))
         val img = ImageView(this).apply { setImageResource(R.drawable.miku_idle) }
         val anim = MikuAnimator(img).also { it.minFrameMs = 33L }
@@ -83,7 +83,7 @@ class ProfileActivity : Activity() {
         // шкала
         val gauge = GaugeView(this)
         root.addView(card(tv("Шкала доверия", 15f, Color.WHITE, true), gauge.also { it.layoutParams = LinearLayout.LayoutParams(-1, dp(120)) },
-            tv("💔 критично  →  😢 обижена  →  😟 настороженно  →  🙂 нейтрально  →  😊 доверяет  →  💖 обожает", 11f, Color.parseColor("#B8E6E0"))))
+            tv("критично  →   обижена  →   настороженно  →   нейтрально  →   доверяет  →   обожает", 11f, Color.parseColor("#B8E6E0"))))
         ValueAnimator.ofFloat(0f, trust).apply { duration = 1100; interpolator = OvershootInterpolator(1.1f); addUpdateListener { gauge.value = it.animatedValue as Float; gauge.invalidate() } }.start()
 
         // что влияет
@@ -101,14 +101,14 @@ class ProfileActivity : Activity() {
         val hist = Relationship.history(this)
         val spark = hist.joinToString("") { "▁▂▃▄▅▆▇█"[(it / 13).coerceIn(0, 7)].toString() }
         root.addView(card(tv("Статистика", 15f, Color.WHITE, true),
-            tv("📅 Дней вместе: $days\n✅ Просьб: ${Relationship.stat(this, "tasks")}\n💬 Добрых слов: ${Relationship.stat(this, "kind")}\n😠 Грубых сообщений: ${Relationship.stat(this, "rude")}\n⚠ Опасных просьб: ${Relationship.stat(this, "danger")}", 13.5f, Color.WHITE),
+            tv("Дней вместе: $days\n✅ Просьб: ${Relationship.stat(this, "tasks")}\n Добрых слов: ${Relationship.stat(this, "kind")}\n Грубых сообщений: ${Relationship.stat(this, "rude")}\n⚠ Опасных просьб: ${Relationship.stat(this, "danger")}", 13.5f, Color.WHITE),
             tv(if (spark.isBlank()) "Динамика доверия появится после первых запросов." else "Динамика (по дням): $spark", 15f, th.accent)))
 
         // уроки
         val lessonsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fill() {
             lessonsBox.removeAllViews()
-            lessonsBox.addView(tv("🧠 Обучение: ${Lessons.stats(this@ProfileActivity)}", 15f, Color.WHITE, true))
+            lessonsBox.addView(tv("Обучение: ${Lessons.stats(this@ProfileActivity)}", 15f, Color.WHITE, true))
             val rec = Lessons.recent(this@ProfileActivity, 8)
             lessonsBox.addView(tv(if (rec.isEmpty()) "Пока нет. Мику записывает ошибки и удачные пути сама, а ты можешь научить её правилом: напиши «научись: ...»." else rec.joinToString("\n\n") { "• [${it.first}] ${it.second}" }, 12.5f, Color.parseColor("#DDFFFF")))
         }

@@ -110,12 +110,9 @@ class RadialMenu(ctx: Context, private val items: List<Item>, private val center
         override fun onDraw(c: Canvas) {
             val s = size.toFloat(); val cx = s / 2; val cy = s / 2; val r = s / 2f - 3f
             p.style = Paint.Style.FILL
-            p.shader = RadialGradient(cx, cy, s / 2f, intArrayOf(Theme.alpha(c1, 0x90), 0), null, Shader.TileMode.CLAMP); c.drawCircle(cx, cy, s / 2f, p)
-            p.shader = LinearGradient(0f, 0f, s, s, Theme.mix(c1, Color.BLACK, 0.45f), Theme.mix(c2, dark, 0.55f), Shader.TileMode.CLAMP); c.drawCircle(cx, cy, r * 0.92f, p); p.shader = null
-            p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = Theme.alpha(c1, (170 + 60 * sin(t * 2.2f)).toInt()); c.drawCircle(cx, cy, r * 0.92f, p)
+            p.shader = null; p.color = Theme.mix(c1, Color.BLACK, 0.84f); c.drawCircle(cx, cy, r * 0.92f, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = Theme.alpha(c1, 0x80); c.drawCircle(cx, cy, r * 0.92f, p)
             if (wave >= 0f) { p.color = Theme.alpha(c2, ((1f - wave) * 200).toInt()); p.strokeWidth = 3f; c.drawCircle(cx, cy, r * 0.92f + wave * s * 0.28f, p) }
-            // блик
-            p.style = Paint.Style.FILL; p.color = Theme.alpha(Color.WHITE, 40); c.drawOval(cx - r * 0.6f, cy - r * 0.85f, cx + r * 0.6f, cy - r * 0.15f, p)
             c.save(); c.translate(cx, cy - s * 0.07f); val k = s * 0.19f; c.scale(k, k)
             IconArt.draw(c, item.ic, pulse, t); c.restore()
             c.drawText(item.label, cx, s * 0.84f, tp)

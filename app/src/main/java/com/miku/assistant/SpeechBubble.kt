@@ -39,10 +39,8 @@ class RoundIcon(ctx: Context, private val ic: Ic, private val c1: Int, private v
     override fun onDraw(c: Canvas) {
         val s = px.toFloat(); val r = s / 2f - 2f
         p.style = Paint.Style.FILL
-        p.shader = LinearGradient(0f, 0f, s, s, Theme.mix(c1, Color.BLACK, 0.5f), Theme.mix(c2, Color.BLACK, 0.6f), Shader.TileMode.CLAMP)
-        c.drawCircle(s / 2, s / 2, r, p); p.shader = null
-        p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = Theme.alpha(c1, 0xC0); c.drawCircle(s / 2, s / 2, r, p)
-        p.style = Paint.Style.FILL; p.color = Theme.alpha(Color.WHITE, 36); c.drawOval(s / 2 - r * 0.6f, s / 2 - r * 0.9f, s / 2 + r * 0.6f, s / 2 - r * 0.1f, p)
+        p.shader = null; p.color = Theme.mix(c1, Color.BLACK, 0.84f); c.drawCircle(s / 2, s / 2, r, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = Theme.alpha(c1, 0x80); c.drawCircle(s / 2, s / 2, r, p)
         c.save(); c.translate(s / 2, s / 2); val k = s * 0.27f; c.scale(k, k); IconArt.draw(c, ic, pulse, 0f); c.restore()
     }
 }

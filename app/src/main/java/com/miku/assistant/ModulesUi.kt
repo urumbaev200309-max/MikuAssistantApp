@@ -4,30 +4,37 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import kotlin.math.*
+import kotlin.math.abs
 
-/** Нижняя плавающая панель вкладок: «капля» плавно скользит, иконка выбранной вкладки оживает. */
+class IconView(ctx: Context, private val ic: Ic, private val tone: Int, private val sizeDp: Float) : View(ctx) {
+    override fun onMeasure(w: Int, h: Int) { val s = (sizeDp * resources.displayMetrics.density).toInt(); setMeasuredDimension(s, s) }
+    override fun onDraw(c: Canvas) {
+        val k = width / 2f * 0.72f
+        c.translate(width / 2f, height / 2f); c.scale(k, k)
+        IconArt.draw(c, ic, 0f, 0f, tone)
+    }
+}
+
 class TabBar(ctx: Context, private val tabs: List<Pair<Ic, String>>, private val accent: Int, private val accent2: Int, private val dark: Int, private val onSelect: (Int) -> Unit) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD; textSize = 11f * d }
-    private var pos = 0f; private var sel = 0; private var pulse = 0f
-    private val t0 = System.nanoTime()
+    private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); textSize = 11f * d }
+    private val muted = Color.rgb(118, 126, 132)
+    private var pos = 0f; private var sel = 0
 
     fun select(i: Int, notify: Boolean = true) {
         if (i == sel && pos == i.toFloat()) return
-        sel = i; performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        ValueAnimator.ofFloat(pos, i.toFloat()).apply { duration = 380; interpolator = OvershootInterpolator(1.2f); addUpdateListener { pos = it.animatedValue as Float; invalidate() }; start() }
-        ValueAnimator.ofFloat(0f, 1f).apply { duration = 700; addUpdateListener { pulse = it.animatedValue as Float }; start() }
+        sel = i
+        ValueAnimator.ofFloat(pos, i.toFloat()).apply { duration = 220; interpolator = DecelerateInterpolator(); addUpdateListener { pos = it.animatedValue as Float; invalidate() }; start() }
         if (notify) onSelect(i)
     }
 
@@ -37,23 +44,19 @@ class TabBar(ctx: Context, private val tabs: List<Pair<Ic, String>>, private val
     }
 
     override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); val r = h / 2f - 2 * d
-        val rect = RectF(2 * d, 2 * d, w - 2 * d, h - 2 * d)
-        p.style = Paint.Style.FILL; p.shader = LinearGradient(0f, 0f, 0f, h, Theme.alpha(Ui.lighten(dark, 0.12f), 0xF4), Theme.alpha(dark, 0xF4), Shader.TileMode.CLAMP); c.drawRoundRect(rect, r, r, p); p.shader = null
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d; p.color = Theme.alpha(accent, 0x90); c.drawRoundRect(rect, r, r, p)
+        val w = width.toFloat(); val h = height.toFloat()
+        c.drawColor(dark)
+        p.style = Paint.Style.FILL; p.color = Theme.alpha(Color.WHITE, 22); c.drawRect(0f, 0f, w, d, p)
         val tw = w / tabs.size; val cx = tw * (pos + 0.5f)
-        p.style = Paint.Style.FILL
-        p.shader = RadialGradient(cx, h / 2, tw * 0.62f, intArrayOf(Theme.alpha(accent, 0x70), 0), null, Shader.TileMode.CLAMP); c.drawCircle(cx, h / 2, tw * 0.62f, p)
-        p.shader = LinearGradient(cx - tw / 2, 0f, cx + tw / 2, h, accent, accent2, Shader.TileMode.CLAMP)
-        c.drawRoundRect(cx - tw * 0.44f, 6 * d, cx + tw * 0.44f, h - 6 * d, r, r, p); p.shader = null
-        val t = (System.nanoTime() - t0) / 1e9f
+        p.color = accent; c.drawRoundRect(cx - 14 * d, 0f, cx + 14 * d, 2.5f * d, 2 * d, 2 * d, p)
         tabs.forEachIndexed { i, (ic, label) ->
-            val on = i == sel; val x = tw * (i + 0.5f)
-            c.save(); c.translate(x, h * 0.40f); val k = 9.5f * d; c.scale(k, k)
-            IconArt.draw(c, ic, if (on) pulse else 0f, if (on) t else 0f); c.restore()
-            tp.color = if (on) Color.WHITE else Theme.alpha(Color.WHITE, 150); c.drawText(label, x, h * 0.82f, tp)
+            val x = tw * (i + 0.5f)
+            val prox = (1f - abs(pos - i)).coerceIn(0f, 1f)
+            val col = Theme.mix(muted, accent, prox)
+            c.save(); c.translate(x, h * 0.38f); val k = 10f * d; c.scale(k, k)
+            IconArt.draw(c, ic, 0f, 0f, col); c.restore()
+            tp.color = col; c.drawText(label, x, h * 0.84f, tp)
         }
-        if (isShown) postInvalidateDelayed(40)
     }
 }
 
@@ -61,30 +64,66 @@ object ModulesUi {
     fun build(ctx: Context, th: Theme.C, prefs: PrefsManager, importFile: () -> Unit, rebuild: () -> Unit): View {
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Float) = (v * d).toInt()
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14f), dp(22f), dp(14f), dp(120f)) }
-        col.addView(TextView(ctx).apply { text = "🧩 Модули"; textSize = 26f; setTextColor(th.inkDark); typeface = Typeface.DEFAULT_BOLD })
-        col.addView(TextView(ctx).apply { text = "Модули — это реальные движки: Мику вызывает их сама и делает ход по их расчёту."
-            textSize = 13f; setTextColor(th.inkMid); setPadding(0, dp(4f), 0, dp(14f)) })
+        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(32f), dp(20f), dp(110f)) }
+        col.addView(TextView(ctx).apply { text = "Модули"; textSize = 28f; setTextColor(th.inkDark); typeface = medium })
+        col.addView(TextView(ctx).apply { text = "Движки и навыки, которые Мику вызывает сама."; textSize = 13.5f; setTextColor(th.inkMid); setPadding(0, dp(6f), 0, dp(20f)) })
 
-        fun showInstaller() {
-            val list = Modules.all(prefs)
-            val labels = list.map { (if (Modules.isOn(prefs, it.id)) "✓ " else "⬇ ") + it.title + "\n" + it.desc } + "📄 Из файла (.json)…"
-            android.app.AlertDialog.Builder(ctx).setTitle("Установить модуль")
-                .setItems(labels.toTypedArray()) { _, i ->
-                    if (i == list.size) { importFile(); return@setItems }
-                    val m = list[i]
-                    if (Modules.isOn(prefs, m.id)) {
-                        if (m.custom) Modules.removeCustom(prefs, m.id) else Modules.setOn(prefs, m.id, false)
-                        android.widget.Toast.makeText(ctx, "Удалён: ${m.title}", android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        Modules.setOn(prefs, m.id, true)
-                        val warn = if (m.id == "chess" && !Engines.hasStockfish(ctx)) "\n⚠ В этой сборке нет файла Stockfish — собери APK через GitHub Actions (см. README_ENGINE.md)." else ""
-                        android.widget.Toast.makeText(ctx, "Установлен: ${m.title}$warn", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }.setNegativeButton("Закрыть", null).show()
+        fun toggle(m: Modules.M) {
+            if (Modules.isOn(prefs, m.id)) {
+                if (m.custom) Modules.removeCustom(prefs, m.id) else Modules.setOn(prefs, m.id, false)
+                android.widget.Toast.makeText(ctx, "Отключён: ${m.title}", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                Modules.setOn(prefs, m.id, true)
+                val warn = if (m.id == "chess" && !Engines.hasStockfish(ctx)) "\nВ этой сборке нет файла Stockfish — собери APK через GitHub Actions (см. README_ENGINE.md)." else ""
+                android.widget.Toast.makeText(ctx, "Включён: ${m.title}$warn", android.widget.Toast.LENGTH_LONG).show()
+            }
+            rebuild()
         }
-        col.addView(FxButton.make(ctx, "➕ Установить модуль", th.accent2, Ui.tint(th.accent2, false), false, true) { showInstaller() }
-            .apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } })
+
+        fun chip(on: Boolean) = TextView(ctx).apply {
+            text = if (on) "Включён" else "Добавить"; textSize = 12f; typeface = medium
+            setTextColor(if (on) th.accent else th.inkMid)
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            background = GradientDrawable().apply { cornerRadius = dp(16f).toFloat(); setStroke(dp(1f), if (on) Theme.alpha(th.accent, 110) else th.stroke) }
+        }
+
+        fun row(m: Modules.M): View {
+            val on = Modules.isOn(prefs, m.id)
+            val r = dp(14f).toFloat()
+            val base = GradientDrawable().apply { setColor(th.cardFill); cornerRadius = r; setStroke(dp(1f), th.stroke) }
+            val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = r }
+            val icBox = LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply { setColor(Theme.mix(th.cardFill, Color.WHITE, 0.06f)); cornerRadius = dp(10f).toFloat() }
+                addView(IconView(ctx, m.ic, if (on) th.accent else th.inkMid, 24f))
+            }
+            val txt = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(ctx).apply { text = m.title; textSize = 15f; setTextColor(th.inkDark); typeface = medium })
+                addView(TextView(ctx).apply { text = m.desc; textSize = 12.5f; setTextColor(th.inkMid); maxLines = 3; setLineSpacing(0f, 1.1f); setPadding(0, dp(3f), 0, 0) })
+            }
+            return LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
+                setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+                background = RippleDrawable(ColorStateList.valueOf(Color.argb(28, 255, 255, 255)), base, mask)
+                addView(icBox, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+                addView(txt, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(14f); rightMargin = dp(10f) })
+                addView(chip(on))
+                setOnClickListener { toggle(m) }
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) }
+            }
+        }
+
+        fun section(title: String) = TextView(ctx).apply { text = title; textSize = 12f; setTextColor(th.inkMid); typeface = medium; letterSpacing = 0.04f; setPadding(dp(2f), dp(8f), 0, dp(10f)) }
+
+        val list = Modules.all(prefs)
+        val on = list.filter { Modules.isOn(prefs, it.id) }
+        val off = list.filter { !Modules.isOn(prefs, it.id) }
+        if (on.isNotEmpty()) { col.addView(section("Включены")); on.forEach { col.addView(row(it)) } }
+        if (off.isNotEmpty()) { col.addView(section("Доступны")); off.forEach { col.addView(row(it)) } }
+        col.addView(FxButton.make(ctx, "Добавить из файла (.json)", th.accent, Ui.tint(th.accent, false), false, false) { importFile() }
+            .apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } })
         return ScrollView(ctx).apply { addView(col); isVerticalScrollBarEnabled = false }
     }
 }

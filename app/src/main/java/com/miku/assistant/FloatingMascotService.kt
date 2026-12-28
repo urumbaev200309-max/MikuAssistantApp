@@ -107,7 +107,7 @@ class FloatingMascotService : Service() {
     /** Цвета и имя плавающего окна берутся из текущей модели (.json). */
     private fun refreshTheme() { th = Theme.compute(); teal = th.accent; pink = th.accent2 }
     private fun modelTitle(): String = (if (ModelPack.active) (ModelPack.name ?: "MIKU") else "MIKU").uppercase()
-    private val panelBg = Color.parseColor("#EB0B2D32")
+    private val panelBg = Color.parseColor("#F0111314")
     private val lastWarnTimes = mutableMapOf<String, Long>()
     private var torchOn = false
     private var timerEndMs = 0L

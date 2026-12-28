@@ -4,11 +4,13 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -16,15 +18,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import com.miku.assistant.MikuCal.hatsEnabled
 import java.util.Calendar
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sin
-
-class PixelIconView(ctx: Context, private val name: String, private val color: Int, private val px: Float) : View(ctx) {
-    private val p = Paint().apply { this.color = this@PixelIconView.color }
-    override fun onMeasure(w: Int, h: Int) { setMeasuredDimension((px * 7).toInt() + 2, (px * 7).toInt() + 2) }
-    override fun onDraw(c: Canvas) { PixelIcons.draw(c, name, 1f, 1f, px, p) }
-}
 
 class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
     var onPick: ((Int, Int, Int) -> Unit)? = null
@@ -32,54 +26,42 @@ class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
     private val today = Calendar.getInstance()
     var ym = today.get(Calendar.YEAR) * 12 + today.get(Calendar.MONTH)
     var selY = today.get(Calendar.YEAR); var selM = today.get(Calendar.MONTH) + 1; var selD = today.get(Calendar.DAY_OF_MONTH)
-    private val pink = Color.parseColor("#FF4D8D")
-    private val mono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val plain = Typeface.create("sans-serif", Typeface.NORMAL)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = mono; textAlign = Paint.Align.CENTER }
-    private val pixel = Paint()
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private var fromYm = ym; private var dir = 0; private var slideT = 1f
-    private var popT = 1f
     private var downX = 0f; private var downY = 0f
-    private val months = listOf("ЯНВАРЬ", "ФЕВРАЛЬ", "МАРТ", "АПРЕЛЬ", "МАЙ", "ИЮНЬ", "ИЮЛЬ", "АВГУСТ", "СЕНТЯБРЬ", "ОКТЯБРЬ", "НОЯБРЬ", "ДЕКАБРЬ")
-    private val wd = listOf("ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС")
+    private val months = listOf("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
+    private val wd = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
     private fun dp(v: Float) = v * d
-    private val pad get() = dp(14f)
-    private val gap get() = dp(5f)
-    private val headH get() = dp(60f)
-    private val wdH get() = dp(26f)
-    private val cell get() = (width - pad * 2 - gap * 6) / 7f
+    private val pad get() = dp(6f)
+    private val headH get() = dp(52f)
+    private val wdH get() = dp(28f)
+    private val cw get() = (width - pad * 2) / 7f
+    private val chh get() = dp(46f)
 
     override fun onMeasure(w: Int, h: Int) {
         val ww = MeasureSpec.getSize(w)
-        val c = (ww - pad * 2 - gap * 6) / 7f
-        setMeasuredDimension(ww, (headH + wdH + c * 6 + gap * 5 + pad).toInt())
+        setMeasuredDimension(ww, (headH + wdH + chh * 6 + pad).toInt())
     }
 
     fun shift(delta: Int) {
         fromYm = ym; ym += delta; dir = delta; slideT = 0f
-        ValueAnimator.ofFloat(0f, 1f).apply { duration = 260; interpolator = DecelerateInterpolator(); addUpdateListener { slideT = it.animatedValue as Float; invalidate() } }.start()
+        ValueAnimator.ofFloat(0f, 1f).apply { duration = 220; interpolator = DecelerateInterpolator(); addUpdateListener { slideT = it.animatedValue as Float; invalidate() } }.start()
     }
 
-    fun select(y: Int, m: Int, dd: Int) {
-        selY = y; selM = m; selD = dd; onPick?.invoke(y, m, dd)
-        ValueAnimator.ofFloat(0f, 1f).apply { duration = 320; addUpdateListener { popT = it.animatedValue as Float; invalidate() } }.start()
-    }
+    fun select(y: Int, m: Int, dd: Int) { selY = y; selM = m; selD = dd; onPick?.invoke(y, m, dd); invalidate() }
+
+    private fun baseline(cy: Float) = cy - (txt.ascent() + txt.descent()) / 2f
 
     override fun onDraw(c: Canvas) {
-        val bg = Paint().apply { color = th.cardFill }
-        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), dp(26f), dp(26f), bg)
-        stroke.color = th.heroStroke; stroke.strokeWidth = dp(2f)
-        c.drawRoundRect(dp(1f), dp(1f), width - dp(1f), height - dp(1f), dp(26f), dp(26f), stroke)
         drawHeader(c)
-        val top = headH
-        txt.textSize = dp(11f)
-        for (i in 0..6) {
-            txt.color = if (i >= 5) pink else Color.argb(150, 255, 255, 255)
-            c.drawText(wd[i], pad + i * (cell + gap) + cell / 2, top + dp(16f), txt)
-        }
+        txt.typeface = medium; txt.textSize = dp(11.5f); txt.color = th.inkMid
+        for (i in 0..6) c.drawText(wd[i], pad + i * cw + cw / 2, baseline(headH + wdH / 2), txt)
         c.save()
-        c.clipRect(0f, top + wdH - dp(4f), width.toFloat(), height.toFloat())
+        c.clipRect(0f, headH + wdH, width.toFloat(), height.toFloat())
         if (slideT < 1f) {
             val w = width.toFloat()
             drawMonth(c, fromYm, -dir * slideT * w)
@@ -89,14 +71,11 @@ class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
     }
 
     private fun drawHeader(c: Canvas) {
-        pixel.color = th.accent
-        val px = dp(3.2f)
-        PixelIcons.draw(c, "left", pad + dp(2f), headH / 2 - px * 3.5f, px, pixel)
-        PixelIcons.draw(c, "right", width - pad - dp(2f) - px * 4, headH / 2 - px * 3.5f, px, pixel)
-        txt.color = Color.WHITE; txt.textSize = dp(21f); txt.letterSpacing = 0.14f
-        c.drawText(months[ym % 12], width / 2f, headH / 2 + dp(4f), txt)
-        txt.letterSpacing = 0f; txt.color = th.accent; txt.textSize = dp(12f)
-        c.drawText((ym / 12).toString(), width / 2f, headH / 2 + dp(22f), txt)
+        val k = dp(8.5f)
+        c.save(); c.translate(pad + dp(20f), headH / 2); c.scale(k, k); IconArt.draw(c, Ic.PREV, 0f, 0f, th.inkMid); c.restore()
+        c.save(); c.translate(width - pad - dp(20f), headH / 2); c.scale(k, k); IconArt.draw(c, Ic.NEXT, 0f, 0f, th.inkMid); c.restore()
+        txt.typeface = medium; txt.color = th.inkDark; txt.textSize = dp(17f)
+        c.drawText(months[ym % 12] + " " + (ym / 12), width / 2f, baseline(headH / 2), txt)
     }
 
     private fun drawMonth(c: Canvas, idx: Int, ox: Float) {
@@ -106,8 +85,7 @@ class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
         val days = k.getActualMaximum(Calendar.DAY_OF_MONTH)
         val prevDays = Calendar.getInstance().apply { clear(); set(y, m0, 1); add(Calendar.DAY_OF_YEAR, -1) }.get(Calendar.DAY_OF_MONTH)
         val ctx = context
-        val cs = cell
-        var blink = false
+        val rad = dp(19f)
         for (r in 0..5) for (col in 0..6) {
             val n = r * 7 + col - first + 1
             val inM = n in 1..days
@@ -117,41 +95,25 @@ class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
                 n > days -> { cd = n - days; cm = if (m0 == 11) 1 else m0 + 2; cy = if (m0 == 11) y + 1 else y }
                 else -> { cd = n; cm = m0 + 1; cy = y }
             }
-            val l = ox + pad + col * (cs + gap); val t = headH + wdH + r * (cs + gap)
+            val x = ox + pad + col * cw + cw / 2; val yy = headH + wdH + r * chh + chh / 2
             val isToday = cy == today.get(Calendar.YEAR) && cm == today.get(Calendar.MONTH) + 1 && cd == today.get(Calendar.DAY_OF_MONTH)
             val sel = cy == selY && cm == selM && cd == selD
-            val sc = if (sel) 1f + 0.10f * sin(PI.toFloat() * popT) else 1f
-            c.save(); c.scale(sc, sc, l + cs / 2, t + cs / 2)
-            val rect = RectF(l, t, l + cs, t + cs)
-            fill.color = when { isToday -> th.accent; col >= 5 -> Color.argb(if (inM) 30 else 12, 255, 77, 141); else -> Color.argb(if (inM) 26 else 10, 255, 255, 255) }
-            c.drawRoundRect(rect, dp(11f), dp(11f), fill)
-            if (sel) { stroke.color = pink; stroke.strokeWidth = dp(2.6f); c.drawRoundRect(rect, dp(11f), dp(11f), stroke) }
-            txt.textSize = dp(15f)
-            txt.color = if (isToday) th.inkDark else Color.argb(if (inM) 255 else 70, 255, 255, 255)
-            c.drawText(cd.toString(), rect.centerX(), rect.centerY() + dp(5f), txt)
+            if (isToday) { fill.color = th.accent; c.drawCircle(x, yy, rad, fill) }
+            else if (sel) { ring.color = th.accent; ring.strokeWidth = dp(1.5f); c.drawCircle(x, yy, rad, ring) }
+            txt.typeface = if (isToday || sel) medium else plain; txt.textSize = dp(15f)
+            txt.color = when { isToday -> Theme.onAccent; !inM -> Theme.alpha(th.inkDark, 70); col >= 5 -> Theme.alpha(th.inkDark, 175); else -> th.inkDark }
+            c.drawText(cd.toString(), x, baseline(yy - dp(1f)), txt)
             if (inM) {
-                MikuCal.holidaysOn(cm, cd).firstOrNull()?.let {
-                    pixel.color = if (isToday) th.inkDark else th.accent2
-                    PixelIcons.draw(c, it.icon, rect.right - dp(15f), rect.top + dp(4f), dp(1.7f), pixel)
-                }
-                val ev = MikuCal.eventsOn(ctx, cm, cd, cy)
-                if (ev.isNotEmpty()) {
-                    fill.color = if (ev.any { it.kind != "event" }) pink else (if (isToday) th.inkDark else th.accent)
-                    c.drawRoundRect(rect.centerX() - dp(7f), rect.bottom - dp(7f), rect.centerX() + dp(7f), rect.bottom - dp(4f), dp(2f), dp(2f), fill)
-                }
+                val hol = MikuCal.holidaysOn(cm, cd).isNotEmpty()
+                val ev = MikuCal.eventsOn(ctx, cm, cd, cy).isNotEmpty()
+                val dy = yy + dp(14f)
+                val hc = if (isToday) Theme.onAccent else th.accent
+                val ec = if (isToday) Theme.onAccent else th.inkMid
+                if (hol && ev) { fill.color = hc; c.drawCircle(x - dp(3.5f), dy, dp(1.8f), fill); fill.color = ec; c.drawCircle(x + dp(3.5f), dy, dp(1.8f), fill) }
+                else if (hol) { fill.color = hc; c.drawCircle(x, dy, dp(1.8f), fill) }
+                else if (ev) { fill.color = ec; c.drawCircle(x, dy, dp(1.8f), fill) }
             }
-            if (isToday && ox == 0f) {
-                blink = true
-                val s = (System.currentTimeMillis() / 380 % 3).toInt()
-                pixel.color = Color.WHITE
-                val px = dp(2f)
-                val sx = if (s == 0) rect.left + dp(3f) else if (s == 1) rect.right - dp(9f) else rect.left + dp(3f)
-                val sy = if (s == 2) rect.bottom - dp(9f) else rect.top + dp(3f)
-                c.drawRect(sx + px, sy, sx + 2 * px, sy + 3 * px, pixel); c.drawRect(sx, sy + px, sx + 3 * px, sy + 2 * px, pixel)
-            }
-            c.restore()
         }
-        if (blink) postInvalidateDelayed(160)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -161,8 +123,7 @@ class MikuCalendarView(ctx: Context, private val th: Theme.C) : View(ctx) {
                 val dx = e.x - downX; val dy = e.y - downY
                 if (abs(dx) > dp(48f) && abs(dx) > abs(dy)) { shift(if (dx < 0) 1 else -1); return true }
                 if (e.y < headH) { if (e.x < width * 0.28f) shift(-1) else if (e.x > width * 0.72f) shift(1); return true }
-                val cs = cell
-                val col = ((e.x - pad) / (cs + gap)).toInt(); val row = ((e.y - headH - wdH) / (cs + gap)).toInt()
+                val col = ((e.x - pad) / cw).toInt(); val row = ((e.y - headH - wdH) / chh).toInt()
                 if (col in 0..6 && row in 0..5) {
                     val y = ym / 12; val m0 = ym % 12
                     val k = Calendar.getInstance().apply { clear(); set(y, m0, 1) }
@@ -186,7 +147,7 @@ class CalendarActivity : Activity() {
     private lateinit var upBox: LinearLayout
     private var anim: MikuAnimator? = null
     private val h = Handler(Looper.getMainLooper())
-    private val pink = Color.parseColor("#FF4D8D")
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private val dayNames = listOf("воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота")
     private val monthsGen = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -195,74 +156,87 @@ class CalendarActivity : Activity() {
         super.onCreate(savedInstanceState)
         ModelPack.load(this)
         th = Theme.compute()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(34), dp(16), dp(28)) }
-        setContentView(ScrollView(this).apply {
-            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(th.bg0, th.bg1, th.bg2))
-            addView(root)
-        })
-        val back = TextView(this).apply {
-            text = "←  назад"; setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.MONOSPACE; setPadding(dp(18), dp(10), dp(18), dp(10))
-            Ui.pressFx(this, th.accent, th.cardFill, th.accent, 36f); setOnClickListener { finish() }
+        window.statusBarColor = th.bg0
+        window.navigationBarColor = th.bg0
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(24), dp(16), dp(32)) }
+        setContentView(ScrollView(this).apply { setBackgroundColor(th.bg0); isVerticalScrollBarEnabled = false; addView(root) })
+
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            setPadding(0, dp(6), dp(12), dp(6))
+            addView(IconView(this@CalendarActivity, Ic.PREV, th.inkDark, 28f))
+            addView(TextView(this@CalendarActivity).apply { text = "Календарь"; textSize = 22f; setTextColor(th.inkDark); typeface = medium; setPadding(dp(4), 0, 0, 0) })
+            setOnClickListener { finish() }
         }
-        root.addView(back, LinearLayout.LayoutParams(-2, -2))
+        root.addView(top, LinearLayout.LayoutParams(-2, -2))
 
         val img = ImageView(this)
         anim = MikuAnimator(img).also { it.minFrameMs = 33L; it.play("idle") }
-        heroText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f; setLineSpacing(0f, 1.15f); setPadding(dp(14), dp(12), dp(14), dp(12)); background = Ui.shape(Color.argb(40, 255, 255, 255), th.heroStroke, dp(6).toFloat(), 2) }
+        heroText = TextView(this).apply { setTextColor(th.inkDark); textSize = 14f; setLineSpacing(0f, 1.15f) }
         root.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = Ui.shape(th.cardFill, th.heroStroke, dp(26).toFloat(), 3)
-            setPadding(dp(10), dp(8), dp(14), dp(8))
-            addView(img, LinearLayout.LayoutParams(dp(104), dp(104)))
-            addView(heroText, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            background = surface(14)
+            setPadding(dp(10), dp(10), dp(16), dp(10))
+            addView(img, LinearLayout.LayoutParams(dp(76), dp(76)))
+            addView(heroText, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
 
         cal = MikuCalendarView(this, th)
         cal.onPick = { _, _, _ -> refresh(true) }
-        root.addView(cal, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        root.addView(LinearLayout(this).apply { background = surface(14); setPadding(dp(4), dp(4), dp(4), dp(4)); addView(cal, LinearLayout.LayoutParams(-1, -2)) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         dayBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(card(dayBox))
         upBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(card(upBox))
 
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         val sw = Switch(this).apply {
-            text = "Праздничные шапки (Новый год, дни рождения)"; setTextColor(Color.WHITE); textSize = 13f
+            text = "Праздничные шапки (Новый год, дни рождения)"; setTextColor(th.inkDark); textSize = 13.5f
             isChecked = hatsEnabled
+            thumbTintList = ColorStateList(states, intArrayOf(th.accent, Color.rgb(150, 158, 164)))
+            trackTintList = ColorStateList(states, intArrayOf(Theme.alpha(th.accent, 110), Color.rgb(48, 54, 58)))
             setOnCheckedChangeListener { _, v -> hatsEnabled = v }
         }
         root.addView(card(sw))
         refresh(false)
     }
 
+    private fun surface(r: Int) = GradientDrawable().apply { setColor(th.cardFill); cornerRadius = dp(r).toFloat(); setStroke(dp(1), th.stroke) }
+
     private fun card(v: View) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = Ui.shape(th.cardFill, th.heroStroke, dp(22).toFloat(), 3)
-        setPadding(dp(16), dp(12), dp(16), dp(14))
+        background = surface(14)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
         addView(v)
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
     }
 
-    private fun label(t: String, size: Float = 14f, color: Int = Color.WHITE, mono: Boolean = false) = TextView(this).apply {
-        text = t; textSize = size; setTextColor(color); setPadding(0, dp(3), 0, dp(3)); if (mono) typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    private fun label(t: String, size: Float = 14f, color: Int = th.inkDark, bold: Boolean = false) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(color); setPadding(0, dp(3), 0, dp(3)); if (bold) typeface = medium
     }
 
-    private fun row(icon: String, color: Int, text: String, onDelete: (() -> Unit)? = null) = LinearLayout(this).apply {
+    private fun dot(color: Int) = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) } }
+
+    private fun row(color: Int, text: String, trail: String? = null, onDelete: (() -> Unit)? = null) = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(5), 0, dp(5))
-        addView(PixelIconView(this@CalendarActivity, icon, color, dp(2).toFloat()))
-        addView(label(text, 14f).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (onDelete != null) addView(TextView(this@CalendarActivity).apply { this.text = "×"; textSize = 22f; setTextColor(pink); setPadding(dp(14), 0, dp(6), 0); setOnClickListener { onDelete() } })
+        setPadding(0, dp(7), 0, dp(7))
+        addView(dot(color), LinearLayout.LayoutParams(dp(6), dp(6)))
+        addView(label(text, 14.5f).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (trail != null) addView(label(trail, 12.5f, th.inkMid))
+        if (onDelete != null) addView(IconView(this@CalendarActivity, Ic.CLOSE, th.inkMid, 22f).apply { setOnClickListener { onDelete() } })
     }
 
-    private fun chip(icon: String, text: String, onClick: () -> Unit) = LinearLayout(this).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(9), dp(14), dp(9))
-        Ui.pressFx(this, th.accent, Color.argb(30, 255, 255, 255), th.accent, 30f)
-        addView(PixelIconView(this@CalendarActivity, icon, th.accent, dp(2).toFloat()))
-        addView(label(text, 12.5f).apply { setPadding(dp(8), 0, 0, 0) })
+    private fun chip(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text; textSize = 12.5f; setTextColor(th.inkDark); typeface = medium
+        setPadding(dp(14), dp(9), dp(14), dp(9))
+        val r = dp(18).toFloat()
+        val base = GradientDrawable().apply { cornerRadius = r; setStroke(dp(1), th.stroke) }
+        val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = r }
+        background = RippleDrawable(ColorStateList.valueOf(Color.argb(30, 255, 255, 255)), base, mask)
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8); topMargin = dp(8) }
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8); topMargin = dp(10) }
     }
 
     private fun playFor(id: String, ms: Long) {
@@ -289,23 +263,23 @@ class CalendarActivity : Activity() {
             ev.isNotEmpty() -> playFor("wave", 1800)
         }
         dayBox.removeAllViews()
-        dayBox.addView(label("$d ${monthsGen[m - 1]}", 18f, Color.WHITE, true))
-        dayBox.addView(label(dayNames[k.get(Calendar.DAY_OF_WEEK) - 1] + if (isToday) " · сегодня" else "", 12f, th.accent))
-        hol.forEach { dayBox.addView(row(it.icon, th.accent2, it.name)) }
-        ev.forEach { e -> dayBox.addView(row(if (e.kind == "event") "flag" else "cake", pink, e.title) { MikuCal.remove(this, e.id); cal.invalidate(); refresh(false) }) }
-        if (hol.isEmpty() && ev.isEmpty()) dayBox.addView(label("Здесь пока пусто", 13f, Color.argb(150, 255, 255, 255)))
+        dayBox.addView(label("$d ${monthsGen[m - 1]}", 20f, th.inkDark, true))
+        dayBox.addView(label(dayNames[k.get(Calendar.DAY_OF_WEEK) - 1] + if (isToday) " · сегодня" else "", 13f, th.accent).apply { setPadding(0, 0, 0, dp(6)) })
+        hol.forEach { dayBox.addView(row(th.accent, it.name)) }
+        ev.forEach { e -> dayBox.addView(row(th.inkMid, e.title, null) { MikuCal.remove(this, e.id); cal.invalidate(); refresh(false) }) }
+        if (hol.isEmpty() && ev.isEmpty()) dayBox.addView(label("Здесь пока пусто", 13.5f, th.inkMid))
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val wrap = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
-        chips.addView(chip("cake", "мой день рождения") { addDialog("me") })
-        chips.addView(chip("gift", "чей-то день рождения") { addDialog("bday") })
-        chips.addView(chip("star", "праздник / событие") { addDialog("event") })
+        chips.addView(chip("Мой день рождения") { addDialog("me") })
+        chips.addView(chip("Чей-то день рождения") { addDialog("bday") })
+        chips.addView(chip("Праздник или событие") { addDialog("event") })
         dayBox.addView(wrap)
 
         upBox.removeAllViews()
-        upBox.addView(label("Скоро", 15f, Color.WHITE, true))
+        upBox.addView(label("Скоро", 16f, th.inkDark, true).apply { setPadding(0, 0, 0, dp(4)) })
         val up = MikuCal.upcoming(this)
-        if (up.isEmpty()) upBox.addView(label("Ближайшие два месяца без праздников", 13f, Color.argb(150, 255, 255, 255)))
-        up.forEach { (days, name, icon) -> upBox.addView(row(icon, th.accent, name + "  ·  " + (if (days == 1) "завтра" else "через $days дн."))) }
+        if (up.isEmpty()) upBox.addView(label("Ближайшие два месяца без праздников", 13.5f, th.inkMid))
+        up.forEach { (days, name, _) -> upBox.addView(row(th.accent, name, if (days == 1) "завтра" else "через $days дн.")) }
         cal.invalidate()
     }
 

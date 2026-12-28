@@ -2,7 +2,6 @@ package com.miku.assistant
 
 import android.graphics.Color
 
-/** Цветовая гамма приложения берётся из текущей модели Мику (или стандартная бирюзовая). */
 object Theme {
     class C(val accent: Int, val cardFill: Int, val bg0: Int, val bg1: Int, val bg2: Int, val inkDark: Int, val inkMid: Int, val heroFill: Int, val stroke: Int, val heroStroke: Int, val accent2: Int)
 
@@ -15,23 +14,25 @@ object Theme {
 
     fun agentName(): String = if (ModelPack.active) ModelPack.name?.takeIf { it.isNotBlank() } ?: "Мику" else "Мику"
 
+    val onAccent = Color.rgb(11, 13, 13)
+
     fun compute(): C {
         val base = ModelPack.dominantColor() ?: Color.parseColor("#00E5CC")
         val h = FloatArray(3); Color.colorToHSV(base, h)
-        val s = h[1].coerceIn(0.45f, 1f)
-        val accent = hsv(h[0], s, 0.95f)
+        val accent = hsv(h[0], h[1].coerceIn(0.42f, 0.56f), 0.88f)
+        val bg = hsv(h[0], 0.07f, 0.075f)
+        val card = hsv(h[0], 0.07f, 0.115f)
+        val line = hsv(h[0], 0.06f, 0.19f)
         return C(
             accent = accent,
-            cardFill = alpha(hsv(h[0], minOf(s, 0.8f), 0.22f), 0xD9),
-            bg0 = hsv(h[0], s * 0.85f, 0.95f),
-            bg1 = mix(accent, Color.WHITE, 0.62f),
-            bg2 = mix(accent, Color.WHITE, 0.94f),
-            inkDark = hsv(h[0], 0.7f, 0.22f),
-            inkMid = hsv(h[0], 0.65f, 0.30f),
-            heroFill = alpha(hsv(h[0], 0.7f, 0.20f), 0xE6),
-            stroke = alpha(accent, 0x44),
-            heroStroke = alpha(accent, 0x66),
-            accent2 = hsv((h[0] + 45f) % 360f, s, 0.98f)
+            cardFill = card,
+            bg0 = bg, bg1 = bg, bg2 = bg,
+            inkDark = hsv(h[0], 0.04f, 0.93f),
+            inkMid = hsv(h[0], 0.06f, 0.66f),
+            heroFill = card,
+            stroke = line,
+            heroStroke = line,
+            accent2 = accent
         )
     }
 }
