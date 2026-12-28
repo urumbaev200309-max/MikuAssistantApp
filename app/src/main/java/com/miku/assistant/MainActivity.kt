@@ -167,19 +167,22 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = th.bg0
         window.navigationBarColor = th.cardFill
         val dens = resources.displayMetrics.density
-        val scroll = ScrollView(this).apply { setBackgroundColor(th.bg0); isVerticalScrollBarEnabled = false }
+        val scroll = ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Theme.mix(th.bg0, th.accent, 0.13f), th.bg0, th.bg0)); isVerticalScrollBarEnabled = false }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((20 * dens).toInt(), (28 * dens).toInt(), (20 * dens).toInt(), (96 * dens).toInt())
         }
 
-        fun header(txt: String): TextView = TextView(this).apply {
-            text = txt.replaceFirst(Regex("^[^\\p{L}\\p{N}]+\\s*"), "")
-            setTextColor(th.accent)
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            letterSpacing = 0.03f
-            setPadding((2 * dens).toInt(), (30 * dens).toInt(), 0, (6 * dens).toInt())
+        fun header(txt: String): View = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((2 * dens).toInt(), (28 * dens).toInt(), 0, (8 * dens).toInt())
+            addView(TextView(this@MainActivity).apply {
+                text = txt.replaceFirst(Regex("^[^\\p{L}\\p{N}]+\\s*"), "").replaceFirst(Regex("^\\d+\\.\\s*"), "").uppercase()
+                setTextColor(th.accent); textSize = 11.5f; letterSpacing = 0.1f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            addView(View(this@MainActivity).apply { setBackgroundColor(th.stroke) }, LinearLayout.LayoutParams(0, (1 * dens).toInt().coerceAtLeast(1), 1f).apply { leftMargin = (12 * dens).toInt() })
         }
 
         fun styledInput(hintText: String, value: String): EditText = EditText(this).apply {
@@ -198,18 +201,21 @@ class MainActivity : AppCompatActivity() {
 
         val heroImg = ImageView(this).apply { setImageResource(R.drawable.miku_idle); scaleType = ImageView.ScaleType.FIT_CENTER }
         heroAnim = MikuAnimator(heroImg).also { it.minFrameMs = 33L }
+        val okChecks = mutableListOf<() -> Boolean>()
+        val statusLine = TextView(this).apply { setTextColor(th.inkMid); textSize = 13f; setPadding(0, (6 * dens).toInt(), 0, 0) }
         val heroText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(this@MainActivity).apply { text = if (ModelPack.active) (ModelPack.name ?: "Miku") + "Assistant" else "Miku Assistant 5.0"; setTextColor(th.inkDark); textSize = 21f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
-            addView(TextView(this@MainActivity).apply { text = "Живая чиби-помощница: видит экран, управляет телефоном, играет и рисует"; setTextColor(th.inkMid); textSize = 13f; setPadding(0, 6, 0, 0) })
+            addView(TextView(this@MainActivity).apply { text = if (ModelPack.active) (ModelPack.name ?: "Miku") else "Miku"; setTextColor(th.inkDark); textSize = 26f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
+            addView(TextView(this@MainActivity).apply { text = "Помощница на экране: видит, управляет телефоном, играет и рисует"; setTextColor(th.inkMid); textSize = 13f; setPadding(0, (4 * dens).toInt(), 0, 0); setLineSpacing(0f, 1.1f) })
+            addView(statusLine)
         }
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            background = Ui.shape(th.heroFill, th.heroStroke, 56f, 3)
-            setPadding(28, 24, 32, 24)
-            addView(heroImg, LinearLayout.LayoutParams(260, 260))
-            addView(heroText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 20 })
+            background = GradientDrawable().apply { setColor(Theme.mix(th.cardFill, th.accent, 0.12f)); cornerRadius = 22 * dens; setStroke((1 * dens).toInt().coerceAtLeast(1), Theme.alpha(th.accent, 60)) }
+            setPadding((16 * dens).toInt(), (16 * dens).toInt(), (18 * dens).toInt(), (16 * dens).toInt())
+            addView(heroImg, LinearLayout.LayoutParams((112 * dens).toInt(), (112 * dens).toInt()))
+            addView(heroText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = (14 * dens).toInt() })
         }
         root.addView(hero)
         root.addView(neonBtn("Профиль Мику и отношения", teal) { startActivity(Intent(this, ProfileActivity::class.java)) })
@@ -218,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         // Статус разрешений (нажми, чтобы исправить)
         root.addView(header("Статус"))
         fun statusBtn(label: String, ok: () -> Boolean, fix: () -> Unit) {
+            okChecks.add(ok)
             val b = neonBtn(label, teal) { fix() }
             refreshers.add { b.text = (if (ok()) "✅ " else "⚠️ ") + label + (if (ok()) "" else "— нажми, чтобы включить") }
             root.addView(b)
@@ -227,6 +234,9 @@ class MainActivity : AppCompatActivity() {
         statusBtn("Доступ к уведомлениям", { NotifStore.isEnabled(this) }) { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
         statusBtn("API-ключ нейросети", { pm.apiKey.isNotBlank() }) { Toast.makeText(this, "Впиши ключ в разделе 1 ниже", Toast.LENGTH_SHORT).show() }
 
+        val updateHero = { val bad = okChecks.count { !it() }; statusLine.text = if (bad == 0) "Всё настроено, можно вызывать" else "Осталось настроить: $bad"; statusLine.setTextColor(if (bad == 0) Color.rgb(104, 196, 150) else Color.rgb(224, 176, 84)) }
+        refreshers.add { updateHero() }
+        updateHero()
         // 1. API & Providers
         root.addView(header("1. Нейросеть и API"))
         var curProv = Providers.byId(pm.provider)

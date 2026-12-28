@@ -48,7 +48,7 @@ class TabBar(ctx: Context, private val tabs: List<Pair<Ic, String>>, private val
         c.drawColor(dark)
         p.style = Paint.Style.FILL; p.color = Theme.alpha(Color.WHITE, 22); c.drawRect(0f, 0f, w, d, p)
         val tw = w / tabs.size; val cx = tw * (pos + 0.5f)
-        p.color = accent; c.drawRoundRect(cx - 14 * d, 0f, cx + 14 * d, 2.5f * d, 2 * d, 2 * d, p)
+        p.color = Theme.alpha(accent, 40); c.drawRoundRect(cx - 30 * d, h * 0.38f - 16 * d, cx + 30 * d, h * 0.38f + 16 * d, 16 * d, 16 * d, p)
         tabs.forEachIndexed { i, (ic, label) ->
             val x = tw * (i + 0.5f)
             val prox = (1f - abs(pos - i)).coerceIn(0f, 1f)
@@ -85,18 +85,18 @@ object ModulesUi {
             text = if (on) "Включён" else "Добавить"; textSize = 12f; typeface = medium
             setTextColor(if (on) th.accent else th.inkMid)
             setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-            background = GradientDrawable().apply { cornerRadius = dp(16f).toFloat(); setStroke(dp(1f), if (on) Theme.alpha(th.accent, 110) else th.stroke) }
+            background = GradientDrawable().apply { cornerRadius = dp(16f).toFloat(); if (on) setColor(Theme.alpha(th.accent, 40)) else setStroke(dp(1f), th.stroke) }
         }
 
         fun row(m: Modules.M): View {
             val on = Modules.isOn(prefs, m.id)
-            val r = dp(14f).toFloat()
-            val base = GradientDrawable().apply { setColor(th.cardFill); cornerRadius = r; setStroke(dp(1f), th.stroke) }
+            val r = dp(18f).toFloat()
+            val base = GradientDrawable().apply { setColor(if (on) Theme.mix(th.cardFill, th.accent, 0.10f) else th.cardFill); cornerRadius = r }
             val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = r }
             val icBox = LinearLayout(ctx).apply {
                 gravity = Gravity.CENTER
-                background = GradientDrawable().apply { setColor(Theme.mix(th.cardFill, Color.WHITE, 0.06f)); cornerRadius = dp(10f).toFloat() }
-                addView(IconView(ctx, m.ic, if (on) th.accent else th.inkMid, 24f))
+                background = GradientDrawable().apply { setColor(Theme.alpha(th.accent, if (on) 46 else 24)); cornerRadius = dp(13f).toFloat() }
+                addView(IconView(ctx, m.ic, th.accent, 24f))
             }
             val txt = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
