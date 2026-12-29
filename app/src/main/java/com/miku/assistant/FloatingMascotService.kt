@@ -1567,6 +1567,7 @@ class FloatingMascotService : Service() {
             .setContentTitle((if (ModelPack.active) (ModelPack.name ?: "Мику") else "Мику 2.0") + " активна")
             .setContentText("Тап по Мику — панель, 2× тап — мини-режим")
             .setSmallIcon(R.mipmap.ic_launcher)
+            .setLargeIcon(try { AppIcon.render(this, 128) } catch (_: Exception) { null })
             .addAction(R.mipmap.ic_launcher, "■ Стоп", android.app.PendingIntent.getService(this, 7, Intent(this, FloatingMascotService::class.java).setAction("miku_stop"), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))
             .build()
         startForeground(101, notif)

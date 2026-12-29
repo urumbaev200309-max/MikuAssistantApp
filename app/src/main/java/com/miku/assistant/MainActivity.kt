@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val pm = PrefsManager(this)
         ModelPack.load(this)
+        AppIcon.applyTask(this)
         VoiceEngine.init(this)
 
         // Мику ушла (best-effort: метка хранится в данных приложения и может восстановиться из резервной копии)
@@ -507,6 +508,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Промпт скопирован. Вставь его в чат с ИИ, опиши персонажа и сохрани ответ как .json", Toast.LENGTH_LONG).show()
         })
         root.addView(neonBtn("Сохранить шаблон модели", teal) { saveTemplate.launch("my_miku_model.json") })
+        root.addView(neonBtn("Иконка модели на рабочий стол", pink) { AppIcon.pin(this) })
         root.addView(neonBtn("Вернуть стандартную Мику", Color.GRAY) {
             ModelPack.reset(this); recreate()
             Toast.makeText(this, "Стандартная Мику вернулась", Toast.LENGTH_SHORT).show()

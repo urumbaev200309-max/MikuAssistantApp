@@ -11,13 +11,26 @@ android {
         applicationId = "com.miku.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // versionCode растёт с каждой сборкой на GitHub, чтобы APK ставился ПОВЕРХ старого (данные сохраняются)
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 100
+        versionName = "36." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+    }
+
+    // Постоянная подпись: без неё каждая сборка на GitHub подписывается случайным ключом,
+    // и Android отказывается обновлять приложение поверх старого («приложение не установлено»).
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("miku.jks"); storePassword = "mikumiku"; keyAlias = "miku"; keyPassword = "mikumiku"
+        }
+        create("release") {
+            storeFile = file("miku.jks"); storePassword = "mikumiku"; keyAlias = "miku"; keyPassword = "mikumiku"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     packaging {
