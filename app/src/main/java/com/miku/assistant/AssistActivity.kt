@@ -9,6 +9,7 @@ import android.widget.Toast
 class AssistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (AssistantAccessibilityService.screenOnAt > 0 && android.os.SystemClock.elapsedRealtime() - AssistantAccessibilityService.screenOnAt < 10_000L) { finish(); return }
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "Разрешите Мику окно поверх приложений", Toast.LENGTH_SHORT).show()
             startActivity(Intent(this, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })

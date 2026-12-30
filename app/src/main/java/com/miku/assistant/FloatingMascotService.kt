@@ -103,9 +103,9 @@ class FloatingMascotService : Service() {
 
     private var teal = Color.parseColor("#00E5CC")
     private var pink = Color.parseColor("#FF4D8D")
-    private var th: Theme.C = Theme.compute()
+    private var th: Theme.C = Theme.compute(this)
     /** Цвета и имя плавающего окна берутся из текущей модели (.json). */
-    private fun refreshTheme() { th = Theme.compute(); teal = th.accent; pink = th.accent2 }
+    private fun refreshTheme() { th = Theme.compute(this); teal = th.accent; pink = th.accent2 }
     private fun modelTitle(): String = (if (ModelPack.active) (ModelPack.name ?: "MIKU") else "MIKU").uppercase()
     private val panelBg = Color.parseColor("#F0111314")
     private val lastWarnTimes = mutableMapOf<String, Long>()
@@ -1020,6 +1020,7 @@ class FloatingMascotService : Service() {
             val stepHistory = mutableListOf<String>()
             val okPath = mutableListOf<String>(); var outcome = 0; var lastApp = ""
             if (prefs.workMode == "agent") { showStopButton(); emote("begin", false) }
+            if (Modules.isOn(prefs, "chess")) Engines.warm(this)
             var engineTapsLeft = 0; var guardRejects = 0; var engineConsec = 0; var lastEngineMove = ""
             try {
                 val acc = AssistantAccessibilityService.instance
@@ -1069,14 +1070,25 @@ class FloatingMascotService : Service() {
                         val okSys = when (step.action) {
                             "engine" -> {
                                 engineConsec++
-                                if (engineTapsLeft > 0 && lastEngineMove.isNotBlank()) {
-                                    engineOut = "ПОВТОР: ход уже получен — $lastEngineMove ВЫПОЛНИ его нажатиями, не вызывай engine снова."
-                                } else {
-                                    engineOut = Engines.run(this, prefs, step.target, step.text)
+                                engineOut = Engines.run(this, prefs, step.target, step.text)
+                                val mv = Regex("STOCKFISH: ([a-h][1-8][a-h][1-8])([qrbn]?)").find(engineOut)
+                                var played = false
+                                if (mv != null && acc != null && step.x2 > step.x && step.y2 > step.y) {
+                                    val flip = step.target.endsWith("flip")
+                                    fun sq(q: String): Pair<Int, Int> {
+                                        var f = q[0] - 'a'; var r = 8 - (q[1] - '0')
+                                        if (flip) { f = 7 - f; r = 7 - r }
+                                        return (step.x + (step.x2 - step.x) * (2 * f + 1) / 16) to (step.y + (step.y2 - step.y) * (2 * r + 1) / 16)
+                                    }
+                                    val m4 = mv.groupValues[1]; val a = sq(m4.substring(0, 2)); val b = sq(m4.substring(2, 4))
+                                    played = unblocked(40L, 100L) { acc.runTouchSequence(listOf(TouchStep("tap", a.first, a.second), TouchStep("wait", ms = 120L), TouchStep("tap", b.first, b.second), TouchStep("wait", ms = 250L))) { cancelFlag.get() } > 0 }
+                                    if (played) { engineOut = "ХОД $m4 СДЕЛАН автоматически." + (if (mv.groupValues[2].isNotEmpty()) " Выбери фигуру превращения." else "") + " Теперь wait 2500 мс и новый скриншот; ходи снова, только когда очередь твоей стороны."; engineTapsLeft = 0; lastEngineMove = ""; engineConsec = 0 }
+                                }
+                                if (!played) {
                                     val got = engineOut.startsWith("ЛУЧШИЙ ХОД STOCKFISH")
                                     engineTapsLeft = if (got) 2 else 0
                                     lastEngineMove = if (got) engineOut.substringBefore(" Если король") else ""
-                                    if (engineConsec >= 2) engineOut += " ВНИМАНИЕ: engine вызван несколько раз подряд без хода. Вероятно, сейчас ход СОПЕРНИКА (твоя сторона — цвет фигур внизу доски): сделай wait amount=3000 и перечитай позицию по новому скриншоту; ходи, только когда очередь твоей стороны."
+                                    if (engineConsec >= 2) engineOut += " ВНИМАНИЕ: engine вызван несколько раз подряд без хода. Вероятно, сейчас ход СОПЕРНИКА: сделай wait amount=3000 и перечитай позицию; ходи, только когда очередь твоей стороны."
                                 }
                                 !engineOut.startsWith("ОШИБКА") && !engineOut.contains("не установлен")
                             }
@@ -1096,7 +1108,7 @@ class FloatingMascotService : Service() {
                         if (step.action != "engine") engineConsec = 0
                         stepHistory.add("${step.action}(${step.target}) -> executed=$okSys" + if (engineOut.isNotBlank()) " | РЕЗУЛЬТАТ ДВИЖКА: $engineOut" else "")
                         if (!okSys) showUndertaleSpeech("Не получилось выполнить «${step.action}». Возможно, нужно включить Спец. возможности.")
-                        Thread.sleep(450)
+                        Thread.sleep(if (step.action == "engine") 100L else 450L)
                         continue
                     }
 

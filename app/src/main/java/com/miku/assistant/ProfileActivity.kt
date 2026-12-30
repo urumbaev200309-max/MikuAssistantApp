@@ -41,7 +41,7 @@ class ProfileActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val th = Theme.compute()
+        val th = Theme.compute(this)
         val trust = Relationship.trust(this)
         val st = Relationship.stateOf(trust)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(36), dp(16), dp(24)) }

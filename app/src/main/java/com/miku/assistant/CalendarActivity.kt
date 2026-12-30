@@ -155,7 +155,7 @@ class CalendarActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ModelPack.load(this)
-        th = Theme.compute()
+        th = Theme.compute(this)
         window.statusBarColor = th.bg0
         window.navigationBarColor = th.bg0
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(24), dp(16), dp(32)) }

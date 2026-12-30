@@ -160,7 +160,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val th = Theme.compute()
+        val th = Theme.compute(this)
         val cardFill = th.cardFill
         val teal = th.accent
         val pink = th.accent2
@@ -624,10 +624,15 @@ class MainActivity : AppCompatActivity() {
         }
         modulesRebuild = { buildModules() }
         buildModules()
-        val tabs = TabBar(this, listOf(Ic.HOME to "Главная", Ic.GRID to "Модули"), th.accent, th.accent2, tabDark) { i ->
-            val show = if (i == 0) scroll else modulesPage!!; val hide = if (i == 0) modulesPage!! else scroll
+        val themePage = ThemeUi.build(this, th, PrefsManager(this)).apply { visibility = View.GONE }
+        pages.addView(themePage)
+        var curTab = 0
+        val tabs = TabBar(this, listOf(Ic.HOME to "Главная", Ic.GRID to "Модули", Ic.SPARK to "Тема"), th.accent, th.accent2, tabDark) { i ->
+            val all = listOf<View>(scroll, modulesPage!!, themePage)
+            val show = all[i]; val hide = all[curTab]; curTab = i
+            if (show === hide) return@TabBar
             hide.animate().alpha(0f).setDuration(120).withEndAction { hide.visibility = View.GONE; hide.alpha = 1f }.start()
-            show.alpha = 0f; show.visibility = View.VISIBLE; show.translationX = if (i == 0) -40f else 40f
+            show.alpha = 0f; show.visibility = View.VISIBLE; show.translationX = 40f
             show.animate().alpha(1f).translationX(0f).setDuration(260).start()
         }
         shell.addView(pages, android.widget.FrameLayout.LayoutParams(-1, -1))

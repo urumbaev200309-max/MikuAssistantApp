@@ -23,7 +23,7 @@ object Engines {
     /** target: chess | tictactoe | connect4 | sudoku; text — позиция. Возвращает текст результата для агента. */
     fun run(ctx: Context, prefs: PrefsManager, target: String, text: String): String = try {
         when (target.lowercase().trim()) {
-            "chess", "stockfish", "шахматы" ->
+            "chess", "chess-flip", "stockfish", "шахматы" ->
                 if (!Modules.isOn(prefs, "chess")) "модуль «Шахматы» не установлен" else chess(ctx, text)
             "tictactoe", "ttt", "крестики" ->
                 if (!Modules.isOn(prefs, "boardgames")) "модуль «Настольные игры» не установлен" else tictactoe(text)
@@ -44,6 +44,27 @@ object Engines {
         return b.count { it == 'K' } == 1 && b.count { it == 'k' } == 1
     }
 
+    private var sf: Process? = null
+    private var sfW: java.io.BufferedWriter? = null
+    private var sfR: java.io.BufferedReader? = null
+
+    @Synchronized private fun sfStart(exe: File) {
+        if (sf?.isAlive == true) return
+        val pr = ProcessBuilder(exe.absolutePath).redirectErrorStream(true).start()
+        val w = pr.outputStream.bufferedWriter(); val r = pr.inputStream.bufferedReader()
+        fun send(s: String) { w.write(s + "\n"); w.flush() }
+        send("uci"); while (r.readLine()?.startsWith("uciok") == false) {}
+        send("setoption name Threads value ${Runtime.getRuntime().availableProcessors().coerceIn(1, 8)}")
+        send("setoption name Hash value 256")
+        send("setoption name UCI_LimitStrength value false")
+        send("isready"); while (r.readLine()?.startsWith("readyok") == false) {}
+        sf = pr; sfW = w; sfR = r
+    }
+
+    fun sfStop() { try { sf?.destroy() } catch (_: Exception) {}; sf = null }
+
+    fun warm(ctx: Context) { val exe = stockfishFile(ctx) ?: return; Thread { try { synchronized(this) { sfStart(exe) } } catch (_: Exception) {} }.start() }
+
     fun chess(ctx: Context, fenIn: String): String {
         val exe = stockfishFile(ctx) ?: return "ОШИБКА: Stockfish не найден в приложении. ${diag(ctx)}"
         var fen = fenIn.trim().replace(Regex("\\s+"), " ")
@@ -51,17 +72,11 @@ object Engines {
         if (fen.split(' ').size == 2) fen += " - - 0 1"
         if (!fenOk(fen)) return "ОШИБКА: FEN некорректен («$fen»). Перечитай доску: 8 рядов, по одному королю у каждой стороны."
         val task = FutureTask(Callable {
-            val pr = ProcessBuilder(exe.absolutePath).redirectErrorStream(true).start()
-            try {
-                val w = pr.outputStream.bufferedWriter(); val r = pr.inputStream.bufferedReader()
+            synchronized(this) {
+                sfStart(exe)
+                val w = sfW!!; val r = sfR!!
                 fun send(s: String) { w.write(s + "\n"); w.flush() }
-                fun waitFor(tok: String) { while (true) { val l = r.readLine() ?: throw RuntimeException("движок закрылся"); if (l.startsWith(tok)) return } }
-                send("uci"); waitFor("uciok")
-                send("setoption name Threads value ${Runtime.getRuntime().availableProcessors().coerceIn(1, 4)}")
-                send("setoption name Hash value 128")
-                send("setoption name UCI_LimitStrength value false") // полная сила
-                send("isready"); waitFor("readyok")
-                send("position fen $fen"); send("go movetime 5000")
+                send("position fen $fen"); send("go movetime 3000")
                 var score = ""; var depth = 0; var best = ""
                 while (true) {
                     val l = r.readLine() ?: break
@@ -71,13 +86,12 @@ object Engines {
                     }
                     if (l.startsWith("bestmove")) { best = l.split(' ').getOrElse(1) { "" }; break }
                 }
-                try { send("quit") } catch (_: Exception) {}
                 if (best.isBlank() || best == "(none)") "партия окончена: у стороны, которая ходит, нет легальных ходов (мат или пат)"
                 else "ЛУЧШИЙ ХОД STOCKFISH: $best (из ${best.substring(0, 2)} в ${best.substring(2, 4)}${if (best.length > 4) ", превращение в «${best[4]}»" else ""}). Ход рассчитан для ${if (fen.split(' ')[1] == "b") "ЧЁРНЫХ" else "БЕЛЫХ"} (по твоему FEN). Оценка $score для стороны, что ходит, глубина $depth. Если король ходит на 2 клетки — это рокировка: двигай короля. Сделай ровно этот ход (центры клеток) и потом перечитай позицию."
-            } finally { pr.destroy() }
+            }
         })
         Thread(task).start()
-        return try { task.get(25, TimeUnit.SECONDS) } catch (e: Exception) { task.cancel(true); "ОШИБКА: Stockfish не ответил (${e.javaClass.simpleName}). Проверь FEN и повтори." }
+        return try { task.get(25, TimeUnit.SECONDS) } catch (e: Exception) { task.cancel(true); sfStop(); "ОШИБКА: Stockfish не ответил (${e.javaClass.simpleName}). Проверь FEN и повтори." }
     }
 
     // ───────────────────────── Крестики-нолики ─────────────────────────

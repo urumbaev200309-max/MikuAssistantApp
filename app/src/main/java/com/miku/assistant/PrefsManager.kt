@@ -82,6 +82,10 @@ class PrefsManager(context: Context) {
         get() = prefs.getInt("type_speed_ms", 28)
         set(v) = prefs.edit().putInt("type_speed_ms", v).apply()
 
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "dark") ?: "dark"
+        set(v) = prefs.edit().putString("theme_mode", v).apply()
+
     var volumeButtonSummon: Boolean
         get() = prefs.getBoolean("volume_btn_summon", true)
         set(v) = prefs.edit().putBoolean("volume_btn_summon", v).apply()
