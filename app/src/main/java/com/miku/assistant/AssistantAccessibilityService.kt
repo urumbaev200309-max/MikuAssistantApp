@@ -46,7 +46,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         instance = this
         registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context?, i: android.content.Intent?) { screenOnAt = android.os.SystemClock.elapsedRealtime() }
-        }, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON))
+        }, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON), android.content.Context.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

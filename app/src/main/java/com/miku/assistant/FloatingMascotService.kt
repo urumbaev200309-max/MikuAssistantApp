@@ -103,7 +103,7 @@ class FloatingMascotService : Service() {
 
     private var teal = Color.parseColor("#00E5CC")
     private var pink = Color.parseColor("#FF4D8D")
-    private var th: Theme.C = Theme.compute(this)
+    private var th: Theme.C = Theme.compute()
     /** Цвета и имя плавающего окна берутся из текущей модели (.json). */
     private fun refreshTheme() { th = Theme.compute(this); teal = th.accent; pink = th.accent2 }
     private fun modelTitle(): String = (if (ModelPack.active) (ModelPack.name ?: "MIKU") else "MIKU").uppercase()
